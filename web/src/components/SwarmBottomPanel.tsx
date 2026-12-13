@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Check,
@@ -12,6 +13,7 @@ import {
   Terminal,
   Users,
 } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -101,9 +103,10 @@ export function SwarmBottomPanel({
     <Collapsible open={open} onOpenChange={setOpen}>
       <Card className="overflow-hidden border-border/90 bg-card/85 shadow-lg">
         <CollapsibleTrigger asChild>
-          <button
+          <Button
             type="button"
-            className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 text-left text-sm transition hover:bg-accent/40 cursor-pointer"
+            variant="ghost"
+            className="flex h-auto w-full flex-wrap items-center justify-between gap-3 rounded-none px-4 py-3 text-left text-sm font-normal hover:bg-accent/40"
           >
             <div className="flex items-center gap-2">
               <ChevronRight
@@ -145,29 +148,30 @@ export function SwarmBottomPanel({
                 {formatSpeed(stats.uploadBps)}
               </Badge>
             </div>
-          </button>
+          </Button>
         </CollapsibleTrigger>
 
         <CollapsibleContent className="border-t border-border/80 px-4 py-4 space-y-4">
           {activeWarning && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-            >
-              {activeWarning}
-            </div>
+            <Alert variant="warning" role="status" aria-live="polite">
+              <AlertTriangle aria-hidden="true" />
+              <AlertDescription className="text-amber-200">
+                {activeWarning}
+              </AlertDescription>
+            </Alert>
           )}
 
           {/* Non-intrusive WebRTC P2P IP visibility notice */}
-          <div className="flex items-start gap-2 rounded-lg border border-border/80 bg-zinc-950/60 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
-            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400/90" />
-            <span>
-              <strong className="font-medium text-foreground">P2P Privacy Notice:</strong>{" "}
-              WebRTC peer-to-peer streaming exposes your IP address to connected swarm peers and
-              signaling trackers. Use a trusted VPN if you require network anonymity.
-            </span>
-          </div>
+          <Alert className="py-2">
+            <ShieldAlert className="text-amber-400/90" aria-hidden="true" />
+            <AlertDescription className="text-[11px] leading-relaxed">
+              <span>
+                <strong className="font-medium text-foreground">P2P Privacy Notice:</strong>{" "}
+                WebRTC peer-to-peer streaming exposes your IP address to connected swarm peers and
+                signaling trackers. Use a trusted VPN if you require network anonymity.
+              </span>
+            </AlertDescription>
+          </Alert>
 
           {/* Combined Piece Timeline (single horizontal line) + Speed & Piece Horizon Graph */}
           <SwarmSpeedGraph stats={stats} />

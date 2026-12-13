@@ -1,5 +1,9 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, Check, Copy, CornerDownLeft, Terminal as TerminalIcon, Trash2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import type { LogEntry, LogSource } from "@/types";
 
 interface TerminalTabProps {
@@ -133,9 +137,9 @@ export function TerminalTab({
   };
 
   return (
-    <section
+    <Card
       aria-labelledby="terminal-heading"
-      className="flex h-[calc(100vh-12.5rem)] min-h-[440px] flex-col overflow-hidden rounded-xl border border-border/90 bg-zinc-950 shadow-lg"
+      className="flex h-[calc(100vh-12.5rem)] min-h-[440px] flex-col gap-0 overflow-hidden border-border/90 bg-zinc-950 py-0 shadow-lg"
     >
       {/* Terminal Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-zinc-900/90 px-4 py-2.5">
@@ -147,9 +151,9 @@ export function TerminalTab({
           >
             streampeer-host-console
           </h2>
-          <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+          <Badge variant="secondary" className="px-1.5 py-0 font-mono text-[10px] tabular-nums">
             {visibleLogs.length} lines
-          </span>
+          </Badge>
         </div>
 
         {/* Source Filter Pills */}
@@ -157,60 +161,68 @@ export function TerminalTab({
           {SOURCE_FILTERS.map((item) => {
             const active = filter === item.id;
             return (
-              <button
+              <Button
                 key={item.id}
                 type="button"
+                size="xs"
+                variant={active ? "outline" : "ghost"}
                 aria-pressed={active}
                 onClick={() => setFilter(item.id)}
-                className={`rounded-md px-2 py-1 font-mono text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 ${
+                className={`h-6 px-2 font-mono text-[11px] ${
                   active
-                    ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
+                    ? "border-emerald-500/40 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/25 hover:text-emerald-200"
                     : "bg-zinc-800/80 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
                 }`}
               >
                 {item.label}
-              </button>
+              </Button>
             );
           })}
 
           <div className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
 
-          <button
+          <Button
             type="button"
+            size="xs"
+            variant="ghost"
             aria-pressed={autoScroll}
             onClick={() => setAutoScroll((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] transition ${
+            className={`h-6 px-2 text-[11px] ${
               autoScroll
-                ? "bg-zinc-800 text-emerald-300"
+                ? "bg-zinc-800 text-emerald-300 hover:bg-zinc-700 hover:text-emerald-200"
                 : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
             }`}
           >
-            <ArrowDownToLine className="h-3 w-3" aria-hidden="true" />
+            <ArrowDownToLine className="size-3" aria-hidden="true" />
             Follow
-          </button>
+          </Button>
 
-          <button
+          <Button
             type="button"
+            size="xs"
+            variant="secondary"
             onClick={() => void handleCopyLogs()}
             disabled={visibleLogs.length === 0}
-            className="inline-flex items-center gap-1 rounded-md bg-zinc-800/90 px-2 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+            className="h-6 px-2 text-[11px]"
           >
             {copiedLogs ? (
-              <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+              <Check className="size-3 text-emerald-400" aria-hidden="true" />
             ) : (
-              <Copy className="h-3 w-3" aria-hidden="true" />
+              <Copy className="size-3" aria-hidden="true" />
             )}
             {copiedLogs ? "Copied" : "Copy Logs"}
-          </button>
+          </Button>
 
-          <button
+          <Button
             type="button"
+            size="xs"
+            variant="secondary"
             onClick={onClearLogs}
-            className="inline-flex items-center gap-1 rounded-md bg-zinc-800/90 px-2 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-700 hover:text-white"
+            className="h-6 px-2 text-[11px]"
           >
-            <Trash2 className="h-3 w-3" aria-hidden="true" />
+            <Trash2 className="size-3" aria-hidden="true" />
             Clear
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -244,7 +256,7 @@ export function TerminalTab({
                   key={`${entry.time}-${entry.source}-${idx}`}
                   className="flex items-start gap-2.5 break-words rounded px-1 py-0.5 hover:bg-zinc-900/60"
                 >
-                  <span className="shrink-0 text-zinc-500 select-none">
+                  <span className="shrink-0 tabular-nums text-zinc-500 select-none">
                     [{entry.time}]
                   </span>
                   <span
@@ -253,15 +265,12 @@ export function TerminalTab({
                     [{entry.source}]
                   </span>
                   {entry.level !== "info" && (
-                    <span
-                      className={`shrink-0 rounded px-1 text-[10px] font-semibold uppercase ${
-                        entry.level === "error"
-                          ? "bg-red-500/15 text-red-400"
-                          : "bg-amber-500/15 text-amber-300"
-                      }`}
+                    <Badge
+                      variant={entry.level === "error" ? "destructive" : "warning"}
+                      className="rounded px-1 py-0 text-[10px] font-semibold uppercase"
                     >
                       {entry.level}
-                    </span>
+                    </Badge>
                   )}
                   <span className={`min-w-0 flex-1 whitespace-pre-wrap ${levelClass}`}>
                     {entry.message}
@@ -278,14 +287,16 @@ export function TerminalTab({
         <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
           <span className="text-zinc-500">Commands:</span>
           {QUICK_COMMANDS.map((cmd) => (
-            <button
+            <Button
               key={cmd}
               type="button"
+              size="xs"
+              variant="outline"
               onClick={() => void submitCommand(cmd)}
-              className="rounded border border-border/80 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-300 transition hover:border-emerald-500/50 hover:text-emerald-300"
+              className="h-6 border-border/80 bg-zinc-950 px-2 font-mono text-[11px] text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-300"
             >
               {cmd}
-            </button>
+            </Button>
           ))}
           <span className="ml-auto hidden font-mono text-[10px] text-zinc-500 sm:inline">
             ↑/↓ history · yt &lt;url&gt; [start]
@@ -299,7 +310,7 @@ export function TerminalTab({
           >
             streampeer&gt;
           </label>
-          <input
+          <Input
             ref={inputRef}
             id="terminal-cmd-input"
             type="text"
@@ -310,19 +321,21 @@ export function TerminalTab({
             placeholder="help | status | invite | env | yt <url> [start] | stop | clear"
             autoComplete="off"
             spellCheck={false}
-            className="h-8 flex-1 bg-transparent font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
+            className="h-8 flex-1 border-transparent bg-transparent px-1 font-mono text-xs shadow-none focus-visible:border-transparent focus-visible:ring-0"
           />
-          <button
+          <Button
             type="submit"
+            size="xs"
+            variant="secondary"
             disabled={isExecuting || commandInput.trim().length === 0}
             aria-label="Run terminal command"
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-zinc-800 px-2.5 font-mono text-[11px] text-zinc-200 transition hover:bg-zinc-700 disabled:opacity-40"
+            className="border border-border font-mono"
           >
-            <CornerDownLeft className="h-3 w-3" aria-hidden="true" />
+            <CornerDownLeft className="size-3" aria-hidden="true" />
             Run
-          </button>
+          </Button>
         </form>
       </div>
-    </section>
+    </Card>
   );
 }

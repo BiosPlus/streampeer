@@ -242,42 +242,51 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
       <div className="rounded-lg border border-border bg-zinc-950/90 p-2.5">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
+            <Button
               type="button"
+              size="sm"
+              variant="outline"
+              aria-pressed={showUpload}
               onClick={() => setShowUpload((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+              className={`h-6 gap-1.5 px-2 text-[11px] tabular-nums ${
                 showUpload
-                  ? "border-blue-500/40 bg-blue-500/15 text-blue-300"
-                  : "border-border bg-transparent text-muted-foreground opacity-60"
+                  ? "border-blue-500/40 bg-blue-500/15 text-blue-300 hover:bg-blue-500/20 hover:text-blue-200"
+                  : "border-border bg-transparent text-muted-foreground opacity-60 hover:opacity-85"
               }`}
             >
               <span className="h-0.5 w-3 bg-blue-400" />
               Total Upload ({formatSpeed(stats.uploadBps)})
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              size="sm"
+              variant="outline"
+              aria-pressed={showDownload}
               onClick={() => setShowDownload((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+              className={`h-6 gap-1.5 px-2 text-[11px] tabular-nums ${
                 showDownload
-                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                  : "border-border bg-transparent text-muted-foreground opacity-60"
+                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/20 hover:text-emerald-200"
+                  : "border-border bg-transparent text-muted-foreground opacity-60 hover:opacity-85"
               }`}
             >
               <span className="h-0.5 w-3 bg-emerald-400" />
               Total Download ({formatSpeed(stats.downloadBps)})
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              size="sm"
+              variant="outline"
+              aria-pressed={showHorizon}
               onClick={() => setShowHorizon((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+              className={`h-6 gap-1.5 px-2 text-[11px] tabular-nums ${
                 showHorizon
-                  ? "border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
-                  : "border-border bg-transparent text-muted-foreground opacity-60"
+                  ? "border-cyan-500/40 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/20 hover:text-cyan-200"
+                  : "border-border bg-transparent text-muted-foreground opacity-60 hover:opacity-85"
               }`}
             >
               <span className="h-2 w-2 rounded-xs bg-cyan-400/50 ring-1 ring-cyan-400" />
               Piece Depth (-{formatDurationSec(stats.pieceHistorySec)})
-            </button>
+            </Button>
           </div>
 
           <div className="flex items-center gap-1">

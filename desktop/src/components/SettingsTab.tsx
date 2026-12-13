@@ -8,6 +8,17 @@ import {
   ShieldAlert,
   XCircle,
 } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import type { EnvStatus } from "@/types";
 
 interface SettingsTabProps {
@@ -65,35 +76,32 @@ export function SettingsTab({
   return (
     <div className="grid gap-5 lg:grid-cols-12">
       {/* Network & Rate Limiting */}
-      <section
+      <Card
         aria-labelledby="network-limits-heading"
-        className="rounded-xl border border-border/90 bg-card/85 p-5 shadow-sm lg:col-span-7"
+        className="gap-4 border-border/90 bg-card/85 py-5 lg:col-span-7"
       >
-        <div className="mb-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        <CardHeader className="flex flex-row items-center justify-between gap-2 px-5">
+          <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
               <Network className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
-              <h2
-                id="network-limits-heading"
-                className="text-sm font-semibold text-foreground"
-              >
+              <CardTitle id="network-limits-heading" className="text-sm">
                 Network &amp; Rate Limiting
-              </h2>
-              <p className="text-xs text-muted-foreground">
+              </CardTitle>
+              <CardDescription className="text-xs">
                 Local origin listener, viewer web app URL, and per-IP HTTP rate limits
-              </p>
+              </CardDescription>
             </div>
           </div>
           {isRunning && (
-            <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+            <Badge variant="warning" className="text-[11px]">
               Locked while live
-            </span>
+            </Badge>
           )}
-        </div>
+        </CardHeader>
 
-        <div className="space-y-4">
+        <CardContent className="space-y-4 px-5">
           <div>
             <label
               htmlFor={viewerUrlId}
@@ -101,14 +109,14 @@ export function SettingsTab({
             >
               Viewer Base URL
             </label>
-            <input
+            <Input
               id={viewerUrlId}
               type="url"
               value={viewerBaseUrl}
               onChange={(e) => onViewerBaseUrlChange(e.target.value)}
               disabled={isRunning || isBusy}
               placeholder="https://streampeer.pages.dev"
-              className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+              className="font-mono"
             />
             <p className="mt-1 text-[11px] text-muted-foreground">
               Base web player URL used when constructing the invite link fragment.
@@ -123,7 +131,7 @@ export function SettingsTab({
               >
                 Local HTTP Port
               </label>
-              <input
+              <Input
                 id={httpPortId}
                 type="number"
                 min={1024}
@@ -133,7 +141,7 @@ export function SettingsTab({
                   onHttpPortChange(Number(e.target.value) || 8080)
                 }
                 disabled={isRunning || isBusy}
-                className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                className="font-mono tabular-nums"
               />
             </div>
 
@@ -144,7 +152,7 @@ export function SettingsTab({
               >
                 Rate Limit (req / min)
               </label>
-              <input
+              <Input
                 id={rateMinId}
                 type="number"
                 min={10}
@@ -154,7 +162,7 @@ export function SettingsTab({
                   onRateLimitPerMinChange(Math.max(10, Number(e.target.value) || 120))
                 }
                 disabled={isRunning || isBusy}
-                className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                className="font-mono tabular-nums"
               />
             </div>
 
@@ -165,7 +173,7 @@ export function SettingsTab({
               >
                 Burst Allowance
               </label>
-              <input
+              <Input
                 id={rateBurstId}
                 type="number"
                 min={1}
@@ -175,55 +183,58 @@ export function SettingsTab({
                   onRateLimitBurstChange(Math.max(1, Number(e.target.value) || 30))
                 }
                 disabled={isRunning || isBusy}
-                className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                className="font-mono tabular-nums"
               />
             </div>
           </div>
 
-          <div className="flex items-start gap-2.5 rounded-lg border border-border/70 bg-zinc-950/60 p-3 text-xs text-zinc-400">
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-            <p className="leading-relaxed">
-              Rate limiting protects your residential upload tunnel from segment
-              floods by returning HTTP <code className="font-mono text-zinc-200">429</code>{" "}
-              when an IP exceeds {rateLimitPerMin} req/min (burst {rateLimitBurst}).
-            </p>
-          </div>
-        </div>
-      </section>
+          <Alert className="rounded-lg border-border/70 bg-zinc-950/60 px-3 py-2.5 text-zinc-400">
+            <ShieldAlert className="text-amber-400" aria-hidden="true" />
+            <AlertDescription className="text-xs leading-relaxed text-zinc-400">
+              <span>
+                Rate limiting protects your residential upload tunnel from segment
+                floods by returning HTTP{" "}
+                <code className="font-mono text-zinc-200">429</code> when an IP
+                exceeds <span className="tabular-nums">{rateLimitPerMin}</span>{" "}
+                req/min (burst <span className="tabular-nums">{rateLimitBurst}</span>).
+              </span>
+            </AlertDescription>
+          </Alert>
+        </CardContent>
+      </Card>
 
       {/* Environment Diagnostics */}
-      <section
+      <Card
         aria-labelledby="env-diag-heading"
-        className="rounded-xl border border-border/90 bg-card/85 p-5 shadow-sm lg:col-span-5"
+        className="gap-4 border-border/90 bg-card/85 py-5 lg:col-span-5"
       >
-        <div className="mb-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        <CardHeader className="flex flex-row items-center justify-between gap-2 px-5">
+          <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-800 text-zinc-300">
               <Cpu className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
-              <h2
-                id="env-diag-heading"
-                className="text-sm font-semibold text-foreground"
-              >
+              <CardTitle id="env-diag-heading" className="text-sm">
                 Linux Environment Check
-              </h2>
-              <p className="text-xs text-muted-foreground">
+              </CardTitle>
+              <CardDescription className="text-xs">
                 Required host binaries &amp; RAM disk path
-              </p>
+              </CardDescription>
             </div>
           </div>
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             onClick={onRefreshEnv}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition hover:bg-accent"
+            className="border border-border"
           >
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <RefreshCw className="size-3.5" aria-hidden="true" />
             Re-check
-          </button>
-        </div>
+          </Button>
+        </CardHeader>
 
-        <div className="space-y-2.5">
+        <CardContent className="space-y-2.5 px-5">
           {binaries.map((bin) => (
             <div
               key={bin.name}
@@ -238,15 +249,15 @@ export function SettingsTab({
                 </div>
               </div>
               {bin.ok ? (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
-                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                <Badge variant="success" className="rounded-full text-[11px]">
+                  <CheckCircle2 aria-hidden="true" />
                   Ready
-                </span>
+                </Badge>
               ) : (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-red-500/30 bg-red-500/15 px-2 py-0.5 text-[11px] font-medium text-red-400">
-                  <XCircle className="h-3 w-3" aria-hidden="true" />
+                <Badge variant="destructive" className="rounded-full text-[11px]">
+                  <XCircle aria-hidden="true" />
                   Missing
-                </span>
+                </Badge>
               )}
             </div>
           ))}
@@ -260,8 +271,8 @@ export function SettingsTab({
               {envStatus?.ramDiskPath || "/dev/shm"}
             </div>
           </div>
-        </div>
-      </section>
+        </CardContent>
+      </Card>
     </div>
   );
 }

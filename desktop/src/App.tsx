@@ -1,5 +1,4 @@
 import {
-  type KeyboardEvent,
   useCallback,
   useEffect,
   useRef,
@@ -26,6 +25,11 @@ import {
   Terminal,
   XCircle,
 } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { BroadcastSourceTab } from "@/components/BroadcastSourceTab";
 import { SettingsTab } from "@/components/SettingsTab";
 import { StatsKeysTab } from "@/components/StatsKeysTab";
@@ -213,7 +217,6 @@ export function App() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const sendChainRef = useRef<Promise<void>>(Promise.resolve());
   const sessionRef = useRef<SessionInfo | null>(null);
-  const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   sessionRef.current = session;
   const isRunning = Boolean(session?.running || stats.running);
@@ -847,24 +850,6 @@ export function App() {
     });
   };
 
-  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
-    let nextIdx: number | null = null;
-    if (e.key === "ArrowRight") nextIdx = (idx + 1) % TABS.length;
-    else if (e.key === "ArrowLeft")
-      nextIdx = (idx - 1 + TABS.length) % TABS.length;
-    else if (e.key === "Home") nextIdx = 0;
-    else if (e.key === "End") nextIdx = TABS.length - 1;
-
-    if (nextIdx !== null) {
-      e.preventDefault();
-      const targetTab = TABS[nextIdx];
-      if (targetTab) {
-        setActiveTab(targetTab.id);
-        tabButtonRefs.current[nextIdx]?.focus();
-      }
-    }
-  };
-
   const envBadges: ReadonlyArray<{ key: string; label: string; ok: boolean | null }> = [
     { key: "ffmpeg", label: "ffmpeg", ok: envStatus ? envStatus.ffmpeg : null },
     {
@@ -876,264 +861,277 @@ export function App() {
   ];
 
   return (
-    <div className="flex min-h-dvh flex-col bg-zinc-950 text-zinc-100">
-      {/* Header */}
-      <header className="sticky top-0 z-20 border-b border-border/80 bg-zinc-950/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          {/* Brand + Status Pill */}
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
-              <Radio className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-sm font-bold tracking-tight text-foreground sm:text-base">
-                  StreamPeer Broadcaster
-                </h1>
-                {isRunning ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-emerald-300">
-                    <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
-                    LIVE
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/80 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-zinc-400">
-                    <span className="h-2 w-2 rounded-full bg-zinc-500" />
-                    IDLE
-                  </span>
-                )}
+    <TooltipProvider>
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => setActiveTab(value as TabId)}
+        className="flex min-h-dvh flex-col gap-0 bg-zinc-950 text-zinc-100"
+      >
+        {/* Header */}
+        <header className="sticky top-0 z-20 border-b border-border/80 bg-zinc-950/90 backdrop-blur-md">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+            {/* Brand + Status Pill */}
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
+                <Radio className="h-5 w-5" aria-hidden="true" />
               </div>
-              <p className="text-[11px] text-muted-foreground">
-                Zero-Knowledge P2P HLS Origin · Linux Host
-              </p>
-            </div>
-          </div>
-
-          {/* Right: Env Badges + VPN Pill + Primary Start/Stop */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            {vpnStatus.state === "connected" && (
-              <button
-                type="button"
-                onClick={() => setActiveTab("vpn")}
-                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 font-mono text-[11px] text-emerald-300 transition hover:bg-emerald-500/20"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                VPN {vpnStatus.exitIp ?? vpnStatus.mode}
-              </button>
-            )}
-            <div
-              className="hidden items-center gap-1.5 md:flex"
-              aria-label="Environment tool checks"
-            >
-              {envBadges.map((b) => (
-                <span
-                  key={b.key}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] ${
-                    b.ok === true
-                      ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-300"
-                      : b.ok === false
-                        ? "border-red-500/30 bg-red-500/10 text-red-300"
-                        : "border-zinc-800 bg-zinc-900 text-zinc-500"
-                  }`}
-                >
-                  {b.ok === true ? (
-                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                  ) : b.ok === false ? (
-                    <XCircle className="h-3 w-3" aria-hidden="true" />
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <h1 className="text-sm font-bold tracking-tight text-foreground sm:text-base">
+                    StreamPeer Broadcaster
+                  </h1>
+                  {isRunning ? (
+                    <Badge
+                      variant="success"
+                      className="gap-1.5 rounded-full px-2.5 text-[11px] font-semibold tracking-wide"
+                    >
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                      LIVE
+                    </Badge>
                   ) : (
-                    <Activity className="h-3 w-3" aria-hidden="true" />
+                    <Badge
+                      variant="secondary"
+                      className="gap-1.5 rounded-full border-zinc-700 bg-zinc-800/80 px-2.5 text-[11px] font-semibold tracking-wide text-zinc-400"
+                    >
+                      <span className="h-2 w-2 rounded-full bg-zinc-500" />
+                      IDLE
+                    </Badge>
                   )}
-                  {b.label}
-                </span>
-              ))}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Zero-Knowledge P2P HLS Origin · Linux Host
+                </p>
+              </div>
             </div>
 
-            {isRunning ? (
-              <button
-                type="button"
-                onClick={() => void handleStopBroadcast()}
-                disabled={isBusy}
-                className="inline-flex h-9 items-center gap-2 rounded-lg bg-red-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {isBusy ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                )}
-                Stop Broadcast
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleStartBroadcast()}
-                disabled={isBusy || quickTunnelBlocked}
-                title={
-                  quickTunnelBlocked
-                    ? `Cloudflare Quick Tunnel on cooldown (${formatCooldown(tunnelCooldownSec)}). Switch to Custom URL to broadcast immediately.`
-                    : undefined
-                }
-                className="inline-flex h-9 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {isBusy ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : quickTunnelBlocked ? (
-                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                )}
-                {quickTunnelBlocked
-                  ? `Cooldown ${formatCooldown(tunnelCooldownSec)}`
-                  : "Start Broadcast"}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Navigation Tabs */}
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <div
-            role="tablist"
-            aria-label="Broadcaster workspace"
-            className="flex items-center gap-1 overflow-x-auto"
-          >
-            {TABS.map((tab, idx) => {
-              const Icon = tab.icon;
-              const selected = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  ref={(el) => {
-                    tabButtonRefs.current[idx] = el;
-                  }}
+            {/* Right: Env Badges + VPN Pill + Primary Start/Stop */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              {vpnStatus.state === "connected" && (
+                <Button
                   type="button"
-                  role="tab"
-                  id={`tab-${tab.id}`}
-                  aria-selected={selected}
-                  tabIndex={selected ? 0 : -1}
-                  onClick={() => setActiveTab(tab.id)}
-                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                  className={`relative inline-flex shrink-0 items-center gap-2 px-3.5 py-2.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 ${
-                    selected
-                      ? "text-emerald-300"
-                      : "text-zinc-400 hover:text-zinc-200"
-                  }`}
+                  size="xs"
+                  variant="outline"
+                  onClick={() => setActiveTab("vpn")}
+                  className="border-emerald-500/35 bg-emerald-500/12 font-mono text-emerald-300 hover:bg-emerald-500/20 hover:text-emerald-200"
                 >
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{tab.label}</span>
-                  {tab.id === "vpn" && vpnStatus.state === "connected" && (
-                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                  )}
-                  {tab.id === "stats" && isRunning && (
-                    <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.2 font-mono text-[10px] text-emerald-300">
-                      {stats.activePeers}
-                    </span>
-                  )}
-                  {tab.id === "terminal" && logs.length > 0 && (
-                    <span className="rounded-full bg-zinc-800 px-1.5 py-0.2 font-mono text-[10px] text-zinc-400">
-                      {logs.length}
-                    </span>
-                  )}
-                  {selected && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-emerald-400"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main className="mx-auto w-full max-w-6xl flex-1 space-y-4 px-4 py-5 sm:px-6">
-        {/* Live Invite Banner */}
-        {isRunning && session?.inviteUrl && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <span className="shrink-0 font-semibold text-emerald-300">
-                Invite Ready:
-              </span>
-              <code className="truncate font-mono text-zinc-200">
-                {session.inviteUrl}
-              </code>
-            </div>
-            <button
-              type="button"
-              onClick={handleCopyInvite}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-emerald-500"
-            >
-              {copiedInvite ? (
-                <>
-                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                  Copied Link
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                  Copy Invite Link
-                </>
+                  <ShieldCheck className="size-3.5" aria-hidden="true" />
+                  VPN {vpnStatus.exitIp ?? vpnStatus.mode}
+                </Button>
               )}
-            </button>
-          </div>
-        )}
-
-        {/* Cloudflare Quick Tunnel Cooldown Banner */}
-        {quickTunnelBlocked && (
-          <div
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
-          >
-            <div className="flex items-start gap-2.5">
-              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-              <div className="space-y-0.5">
-                <p className="font-semibold text-amber-200">
-                  Cloudflare Quick Tunnel cooldown: {formatCooldown(tunnelCooldownSec)} remaining
-                </p>
-                <p className="text-[11px] text-amber-200/80">
-                  Rapid retries extend Cloudflare&apos;s HTTP 429 rate limit. Wait for the timer or switch to Custom URL for immediate local/named-tunnel testing.
-                </p>
+              <div
+                className="hidden items-center gap-1.5 md:flex"
+                aria-label="Environment tool checks"
+              >
+                {envBadges.map((b) => (
+                  <Badge
+                    key={b.key}
+                    variant={
+                      b.ok === true
+                        ? "success"
+                        : b.ok === false
+                          ? "destructive"
+                          : "secondary"
+                    }
+                    className="py-1 font-mono text-[11px]"
+                  >
+                    {b.ok === true ? (
+                      <CheckCircle2 aria-hidden="true" />
+                    ) : b.ok === false ? (
+                      <XCircle aria-hidden="true" />
+                    ) : (
+                      <Activity aria-hidden="true" />
+                    )}
+                    {b.label}
+                  </Badge>
+                ))}
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleSwitchToLocalEgress}
-              className="shrink-0 rounded-md border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-500/30"
-            >
-              Use Local URL (127.0.0.1:{httpPort})
-            </button>
-          </div>
-        )}
 
-        {/* Error Alert Banner */}
-        {errorBanner && errorGuidance && !(quickTunnelBlocked && errorGuidance.isTunnelRateLimit) && (
-          <div
-            role="alert"
-            className="flex items-start justify-between gap-3 rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-200"
-          >
-            <div className="flex items-start gap-2">
-              <AlertCircle
-                className="mt-0.5 h-4 w-4 shrink-0 text-red-400"
-                aria-hidden="true"
-              />
-              <div className="space-y-1">
-                <p className="font-semibold text-red-200">{errorGuidance.title}</p>
-                <p className="text-[11px] text-red-200/80">{errorGuidance.advice}</p>
+              {isRunning ? (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="default"
+                  onClick={() => void handleStopBroadcast()}
+                  disabled={isBusy}
+                  className="text-xs font-semibold shadow-sm"
+                >
+                  {isBusy ? (
+                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Square className="size-3.5 fill-current" aria-hidden="true" />
+                  )}
+                  Stop Broadcast
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="default"
+                  onClick={() => void handleStartBroadcast()}
+                  disabled={isBusy || quickTunnelBlocked}
+                  title={
+                    quickTunnelBlocked
+                      ? `Cloudflare Quick Tunnel on cooldown (${formatCooldown(tunnelCooldownSec)}). Switch to Custom URL to broadcast immediately.`
+                      : undefined
+                  }
+                  className="bg-emerald-600 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500"
+                >
+                  {isBusy ? (
+                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  ) : quickTunnelBlocked ? (
+                    <Clock className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <Play className="size-3.5 fill-current" aria-hidden="true" />
+                  )}
+                  {quickTunnelBlocked
+                    ? `Cooldown ${formatCooldown(tunnelCooldownSec)}`
+                    : "Start Broadcast"}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* Navigation Tabs */}
+          <div className="mx-auto max-w-6xl px-4 pb-2 sm:px-6">
+            <TabsList
+              aria-label="Broadcaster workspace"
+              className="h-auto w-full justify-start gap-1 overflow-x-auto bg-zinc-900/80 p-1 sm:w-fit"
+            >
+              {TABS.map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <TabsTrigger
+                    key={tab.id}
+                    value={tab.id}
+                    className="flex-none gap-2 px-3 py-1.5 text-xs data-[state=active]:border-emerald-500/30 data-[state=active]:bg-zinc-950 data-[state=active]:text-emerald-300"
+                  >
+                    <Icon className="size-3.5" aria-hidden="true" />
+                    <span>{tab.label}</span>
+                    {tab.id === "vpn" && vpnStatus.state === "connected" && (
+                      <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                    )}
+                    {tab.id === "stats" && isRunning && (
+                      <Badge
+                        variant="success"
+                        className="rounded-full px-1.5 py-0 font-mono text-[10px] tabular-nums"
+                      >
+                        {stats.activePeers}
+                      </Badge>
+                    )}
+                    {tab.id === "terminal" && logs.length > 0 && (
+                      <Badge
+                        variant="secondary"
+                        className="rounded-full px-1.5 py-0 font-mono text-[10px] tabular-nums"
+                      >
+                        {logs.length}
+                      </Badge>
+                    )}
+                  </TabsTrigger>
+                );
+              })}
+            </TabsList>
+          </div>
+        </header>
+
+        {/* Main Content */}
+        <main className="mx-auto w-full max-w-6xl flex-1 space-y-4 px-4 py-5 sm:px-6">
+          {/* Live Invite Banner */}
+          {isRunning && session?.inviteUrl && (
+            <Alert
+              variant="success"
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-3 py-2.5"
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="shrink-0 font-semibold text-emerald-300">
+                  Invite Ready:
+                </span>
+                <code className="truncate font-mono text-zinc-200">
+                  {session.inviteUrl}
+                </code>
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setErrorBanner(null)}
-              className="shrink-0 rounded px-2 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/20"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
+              <Button
+                type="button"
+                size="xs"
+                onClick={handleCopyInvite}
+                className="shrink-0 bg-emerald-600 text-white hover:bg-emerald-500"
+              >
+                {copiedInvite ? (
+                  <>
+                    <Check className="size-3.5" aria-hidden="true" />
+                    Copied Link
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3.5" aria-hidden="true" />
+                    Copy Invite Link
+                  </>
+                )}
+              </Button>
+            </Alert>
+          )}
 
-        {/* Active Tab Panel */}
-        <div role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
-          {activeTab === "broadcast" && (
+          {/* Cloudflare Quick Tunnel Cooldown Banner */}
+          {quickTunnelBlocked && (
+            <Alert
+              variant="warning"
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5">
+                <Clock className="mt-0.5 size-4 shrink-0 text-amber-400" aria-hidden="true" />
+                <div className="space-y-0.5">
+                  <AlertTitle className="text-amber-200">
+                    Cloudflare Quick Tunnel cooldown: {formatCooldown(tunnelCooldownSec)} remaining
+                  </AlertTitle>
+                  <AlertDescription className="text-amber-200/80">
+                    Rapid retries extend Cloudflare&apos;s HTTP 429 rate limit. Wait for the timer or switch to Custom URL for immediate local/named-tunnel testing.
+                  </AlertDescription>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={handleSwitchToLocalEgress}
+                className="shrink-0 border-amber-400/40 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30 hover:text-amber-50"
+              >
+                Use Local URL (127.0.0.1:{httpPort})
+              </Button>
+            </Alert>
+          )}
+
+          {/* Error Alert Banner */}
+          {errorBanner && errorGuidance && !(quickTunnelBlocked && errorGuidance.isTunnelRateLimit) && (
+            <Alert
+              variant="destructive"
+              className="flex items-start justify-between gap-3"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle
+                  className="mt-0.5 size-4 shrink-0 text-red-400"
+                  aria-hidden="true"
+                />
+                <div className="space-y-1">
+                  <AlertTitle className="text-red-200">{errorGuidance.title}</AlertTitle>
+                  <AlertDescription className="text-red-200/80">
+                    {errorGuidance.advice}
+                  </AlertDescription>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => setErrorBanner(null)}
+                className="shrink-0 text-red-300 hover:bg-red-500/20 hover:text-red-200"
+              >
+                Dismiss
+              </Button>
+            </Alert>
+          )}
+
+          {/* Active Tab Panels */}
+          <TabsContent value="broadcast" className="mt-0">
             <BroadcastSourceTab
               isRunning={isRunning}
               isBusy={isBusy}
@@ -1178,9 +1176,9 @@ export function App() {
               onStartScreenCapture={() => void acquireScreenCapture()}
               onStopScreenCapture={handleStopScreenCapture}
             />
-          )}
+          </TabsContent>
 
-          {activeTab === "vpn" && (
+          <TabsContent value="vpn" className="mt-0">
             <VpnTab
               isRunning={isRunning}
               vpnStatus={vpnStatus}
@@ -1191,26 +1189,26 @@ export function App() {
               onConnectVpn={handleConnectVpn}
               onDisconnectVpn={handleDisconnectVpn}
             />
-          )}
+          </TabsContent>
 
-          {activeTab === "stats" && (
+          <TabsContent value="stats" className="mt-0">
             <StatsKeysTab
               stats={stats}
               session={session}
               passphrase={passphrase}
               envStatus={envStatus}
             />
-          )}
+          </TabsContent>
 
-          {activeTab === "terminal" && (
+          <TabsContent value="terminal" className="mt-0">
             <TerminalTab
               logs={logs}
               onClearLogs={() => setLogs([])}
               onRunCommand={handleRunTerminalCommand}
             />
-          )}
+          </TabsContent>
 
-          {activeTab === "settings" && (
+          <TabsContent value="settings" className="mt-0">
             <SettingsTab
               isRunning={isRunning}
               isBusy={isBusy}
@@ -1225,10 +1223,10 @@ export function App() {
               envStatus={envStatus}
               onRefreshEnv={() => void refreshEnvironment()}
             />
-          )}
-        </div>
-      </main>
-    </div>
+          </TabsContent>
+        </main>
+      </Tabs>
+    </TooltipProvider>
   );
 }
 

@@ -17,6 +17,15 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import type { BroadcasterStats, EnvStatus, SessionInfo } from "@/types";
 import { formatBps, formatBytes, formatUptime } from "@/utils";
 
@@ -116,57 +125,54 @@ export function StatsKeysTab({
           {metrics.map((m) => {
             const Icon = m.icon;
             return (
-              <div
+              <Card
                 key={m.label}
-                className="rounded-xl border border-border/90 bg-card/85 p-4 shadow-sm"
+                className="gap-0 border-border/90 bg-card/85 p-4"
               >
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
                   <span>{m.label}</span>
                   <Icon className={`h-4 w-4 ${m.accent}`} aria-hidden="true" />
                 </div>
-                <div className="mt-2 font-mono text-2xl font-semibold tracking-tight text-foreground">
+                <div className="mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground">
                   {m.value}
                 </div>
                 <div className="mt-1 truncate text-[11px] text-muted-foreground">
                   {m.sub}
                 </div>
-              </div>
+              </Card>
             );
           })}
         </div>
       </section>
 
       {/* Share & Crypto Keys Card */}
-      <section
+      <Card
         aria-labelledby="share-keys-heading"
-        className="rounded-xl border border-border/90 bg-card/85 p-5 shadow-sm"
+        className="gap-4 border-border/90 bg-card/85 py-5"
       >
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-5">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
-              <h2
-                id="share-keys-heading"
-                className="text-sm font-semibold text-foreground"
-              >
+              <CardTitle id="share-keys-heading" className="text-sm">
                 Share &amp; Cryptographic Keys
-              </h2>
-              <p className="text-xs text-muted-foreground">
+              </CardTitle>
+              <CardDescription className="text-xs">
                 Viewers need both the Invite Link and Passphrase to decrypt and verify the stream
-              </p>
+              </CardDescription>
             </div>
           </div>
 
           {session?.running && (
-            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+            <Badge variant="success" className="rounded-full px-2.5 text-[11px]">
               Active Session
-            </span>
+            </Badge>
           )}
-        </div>
+        </CardHeader>
 
-        <div className="space-y-4">
+        <CardContent className="space-y-4 px-5">
           {/* Invite Link */}
           <div className="rounded-lg border border-border/80 bg-zinc-950/75 p-3.5">
             <div className="mb-1.5 flex items-center justify-between">
@@ -174,24 +180,26 @@ export function StatsKeysTab({
                 <Link2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                 Viewer Invite Link
               </span>
-              <button
+              <Button
                 type="button"
+                size="xs"
+                variant="ghost"
                 disabled={!session?.inviteUrl}
                 onClick={() => copyValue("invite", session?.inviteUrl ?? "")}
-                className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                className="bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 hover:text-emerald-200"
               >
                 {copiedField === "invite" ? (
                   <>
-                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Check className="size-3.5" aria-hidden="true" />
                     Copied
                   </>
                 ) : (
                   <>
-                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Copy className="size-3.5" aria-hidden="true" />
                     Copy Invite Link
                   </>
                 )}
-              </button>
+              </Button>
             </div>
             <div className="overflow-x-auto rounded border border-border/60 bg-zinc-900/90 px-3 py-2 font-mono text-xs text-emerald-300">
               {session?.inviteUrl ? (
@@ -213,36 +221,40 @@ export function StatsKeysTab({
                   Passphrase
                 </span>
                 <div className="flex items-center gap-1">
-                  <button
+                  <Button
                     type="button"
+                    size="icon"
+                    variant="ghost"
                     onClick={() => setRevealPassphrase((v) => !v)}
                     aria-label={revealPassphrase ? "Hide passphrase" : "Reveal passphrase"}
-                    className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    className="size-7 text-zinc-400 hover:text-zinc-100"
                   >
                     {revealPassphrase ? (
-                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      <EyeOff className="size-3.5" aria-hidden="true" />
                     ) : (
-                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Eye className="size-3.5" aria-hidden="true" />
                     )}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    size="xs"
+                    variant="ghost"
                     disabled={!passphrase}
                     onClick={() => copyValue("passphrase", passphrase)}
-                    className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+                    className="text-zinc-300"
                   >
                     {copiedField === "passphrase" ? (
                       <>
-                        <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                        <Check className="size-3.5 text-emerald-400" aria-hidden="true" />
                         Copied
                       </>
                     ) : (
                       <>
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Copy className="size-3.5" aria-hidden="true" />
                         Copy
                       </>
                     )}
-                  </button>
+                  </Button>
                 </div>
               </div>
               <div className="truncate rounded border border-border/60 bg-zinc-900/90 px-3 py-2 font-mono text-xs text-zinc-200">
@@ -260,24 +272,26 @@ export function StatsKeysTab({
                   <Globe className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
                   Public Tunnel URL
                 </span>
-                <button
+                <Button
                   type="button"
+                  size="xs"
+                  variant="ghost"
                   disabled={!session?.publicBaseUrl}
                   onClick={() => copyValue("tunnel", session?.publicBaseUrl ?? "")}
-                  className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+                  className="text-zinc-300"
                 >
                   {copiedField === "tunnel" ? (
                     <>
-                      <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                      <Check className="size-3.5 text-emerald-400" aria-hidden="true" />
                       Copied
                     </>
                   ) : (
                     <>
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Copy className="size-3.5" aria-hidden="true" />
                       Copy
                     </>
                   )}
-                </button>
+                </Button>
               </div>
               <div className="truncate rounded border border-border/60 bg-zinc-900/90 px-3 py-2 font-mono text-xs text-zinc-200">
                 {session?.publicBaseUrl || (
@@ -293,18 +307,20 @@ export function StatsKeysTab({
               <div className="mb-1 flex items-center justify-between text-xs">
                 <span className="font-medium text-zinc-300">Swarm ID Prefix</span>
                 {session?.swarmIdShort && (
-                  <button
+                  <Button
                     type="button"
+                    size="xs"
+                    variant="ghost"
                     onClick={() => copyValue("swarmId", session.swarmIdShort)}
-                    className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-100"
+                    className="h-6 px-1.5 text-[11px] text-zinc-400 hover:text-zinc-100"
                   >
                     {copiedField === "swarmId" ? (
-                      <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                      <Check className="size-3 text-emerald-400" aria-hidden="true" />
                     ) : (
-                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      <Copy className="size-3" aria-hidden="true" />
                     )}
                     Copy
-                  </button>
+                  </Button>
                 )}
               </div>
               <div className="font-mono text-xs text-zinc-200">
@@ -321,20 +337,22 @@ export function StatsKeysTab({
                   Ed25519 Manifest PubKey Fingerprint
                 </span>
                 {session?.ed25519Fingerprint && (
-                  <button
+                  <Button
                     type="button"
+                    size="xs"
+                    variant="ghost"
                     onClick={() =>
                       copyValue("fingerprint", session.ed25519Fingerprint)
                     }
-                    className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-100"
+                    className="h-6 px-1.5 text-[11px] text-zinc-400 hover:text-zinc-100"
                   >
                     {copiedField === "fingerprint" ? (
-                      <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                      <Check className="size-3 text-emerald-400" aria-hidden="true" />
                     ) : (
-                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      <Copy className="size-3" aria-hidden="true" />
                     )}
                     Copy
-                  </button>
+                  </Button>
                 )}
               </div>
               <div className="truncate font-mono text-xs text-zinc-200">
@@ -351,8 +369,8 @@ export function StatsKeysTab({
               <code className="font-mono text-zinc-300">{session.hlsDir}</code>
             </div>
           )}
-        </div>
-      </section>
+        </CardContent>
+      </Card>
     </div>
   );
 }

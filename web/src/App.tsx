@@ -1,5 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
+  AlertTriangle,
   Eye,
   EyeOff,
   Loader2,
@@ -9,6 +11,7 @@ import {
   ShieldCheck,
   KeyRound,
 } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -347,13 +350,12 @@ export function App() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   {malformedHash && (
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-                    >
-                      The invite link in the URL appears malformed or incomplete.
-                    </div>
+                    <Alert variant="warning" role="status" aria-live="polite">
+                      <AlertTriangle aria-hidden="true" />
+                      <AlertDescription className="text-amber-200">
+                        The invite link in the URL appears malformed or incomplete.
+                      </AlertDescription>
+                    </Alert>
                   )}
 
                   <form onSubmit={handlePasteSubmit} className="space-y-3" noValidate>
@@ -432,13 +434,14 @@ export function App() {
             Static client-side player · No media, streams, indexes, trackers, accounts, or keys
             are hosted on this domain ·
           </span>
-          <button
+          <Button
             type="button"
+            variant="link"
             onClick={() => setDisclaimerOpen(true)}
-            className="font-medium text-foreground/85 underline underline-offset-4 transition-colors hover:text-foreground cursor-pointer"
+            className="h-auto p-0 text-xs font-medium text-foreground/85 underline underline-offset-4 hover:text-foreground"
           >
             Legal &amp; Disclaimer
-          </button>
+          </Button>
         </div>
       </footer>
 
@@ -486,19 +489,24 @@ export function App() {
                   onChange={(e) => setPassphrase(e.target.value)}
                   className="pr-10"
                 />
-                <button
+                <Button
                   type="button"
+                  size="icon"
+                  variant="ghost"
                   aria-label={showPassphrase ? "Hide passphrase" : "Show passphrase"}
                   onClick={() => setShowPassphrase((v) => !v)}
-                  className="absolute inset-y-0 right-1 my-auto inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground cursor-pointer"
+                  className="absolute inset-y-0 right-1 my-auto h-7 w-7 text-muted-foreground hover:text-foreground"
                 >
                   {showPassphrase ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
+                </Button>
               </div>
               {unlockError && (
-                <p role="status" aria-live="polite" className="text-sm text-rose-400">
-                  {unlockError}
-                </p>
+                <Alert variant="destructive" role="status" aria-live="polite" className="mt-2">
+                  <AlertCircle aria-hidden="true" />
+                  <AlertDescription className="text-rose-200">
+                    {unlockError}
+                  </AlertDescription>
+                </Alert>
               )}
             </div>
 
@@ -526,14 +534,15 @@ export function App() {
 
             <p className="border-t border-border/60 pt-3 text-center text-[11px] text-muted-foreground">
               Static client-side player · No streams, trackers, or keys hosted here ·{" "}
-              <button
+              <Button
                 type="button"
+                variant="link"
                 disabled={isDeriving}
                 onClick={() => setDisclaimerOpen(true)}
-                className="font-medium text-foreground/85 underline underline-offset-4 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-50 cursor-pointer"
+                className="h-auto p-0 text-[11px] font-medium text-foreground/85 underline underline-offset-4 hover:text-foreground"
               >
                 Legal &amp; Disclaimer
-              </button>
+              </Button>
             </p>
           </form>
         </DialogContent>

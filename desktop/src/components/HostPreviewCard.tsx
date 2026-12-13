@@ -14,6 +14,10 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Slider } from "@/components/ui/slider";
 import {
   createLocalKeyLoaderClass,
   decodeBase64Key,
@@ -401,9 +405,9 @@ export function HostPreviewCard({
       : "—";
 
   return (
-    <section
+    <Card
       aria-labelledby="host-preview-heading"
-      className="rounded-xl border border-border/90 bg-card/85 p-4 shadow-sm"
+      className="gap-0 border-border/90 bg-card/85 p-4"
     >
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -421,31 +425,46 @@ export function HostPreviewCard({
               </h2>
 
               {!enabled ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                <Badge
+                  variant="secondary"
+                  className="rounded-full border-zinc-700 bg-zinc-800/80 text-[10px] font-semibold uppercase tracking-wider text-zinc-400"
+                >
                   Preview Off · 0% Decode
-                </span>
+                </Badge>
               ) : playerState === "playing" ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                <Badge
+                  variant="success"
+                  className="gap-1.5 rounded-full text-[10px] font-semibold uppercase tracking-wider"
+                >
                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
                   Live Encrypted HLS
-                </span>
+                </Badge>
               ) : playerState === "error" || playerState === "unsupported" ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-red-300">
+                <Badge
+                  variant="destructive"
+                  className="rounded-full text-[10px] font-semibold uppercase tracking-wider"
+                >
                   Error
-                </span>
+                </Badge>
               ) : (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300">
-                  <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+                <Badge
+                  variant="warning"
+                  className="gap-1.5 rounded-full text-[10px] font-semibold uppercase tracking-wider"
+                >
+                  <Loader2 className="size-2.5 animate-spin" aria-hidden="true" />
                   {playerState === "reconnecting"
                     ? "Reconnecting"
                     : "Waiting for Segment"}
-                </span>
+                </Badge>
               )}
 
-              <span className="hidden items-center gap-1 rounded-md border border-border/80 bg-zinc-950/70 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 sm:inline-flex">
-                <Lock className="h-2.5 w-2.5 text-emerald-400" aria-hidden="true" />
+              <Badge
+                variant="outline"
+                className="hidden border-border/80 bg-zinc-950/70 px-1.5 font-mono text-[10px] text-zinc-400 sm:inline-flex"
+              >
+                <Lock className="size-2.5 text-emerald-400" aria-hidden="true" />
                 AES-128 · {session.sourceMode}
-              </span>
+              </Badge>
             </div>
             <p className="text-[11px] text-muted-foreground">
               Direct local loopback playback of the exact FFmpeg-encoded HLS output viewers receive
@@ -458,9 +477,11 @@ export function HostPreviewCard({
           {enabled && (
             <>
               {/* Mute / Unmute + Volume */}
-              <div className="flex items-center gap-1.5 rounded-lg border border-border/80 bg-zinc-950/70 px-2 py-1">
-                <button
+              <div className="flex items-center gap-2 rounded-lg border border-border/80 bg-zinc-950/70 px-2 py-1">
+                <Button
                   type="button"
+                  size="xs"
+                  variant="ghost"
                   onClick={handleToggleMute}
                   aria-label={isMuted ? "Unmute preview audio" : "Mute preview audio"}
                   aria-pressed={!isMuted}
@@ -469,76 +490,80 @@ export function HostPreviewCard({
                       ? "Preview is muted by default to avoid audio feedback. Click to unmute."
                       : "Click to mute preview audio"
                   }
-                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 ${
+                  className={`h-6 px-1.5 text-[11px] ${
                     isMuted
                       ? "text-zinc-400 hover:text-zinc-200"
                       : "text-emerald-300 hover:text-emerald-200"
                   }`}
                 >
                   {isMuted ? (
-                    <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                    <VolumeX className="size-3.5" aria-hidden="true" />
                   ) : (
-                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Volume2 className="size-3.5" aria-hidden="true" />
                   )}
                   <span>{isMuted ? "Muted" : "Audio On"}</span>
-                </button>
-                <input
-                  type="range"
+                </Button>
+                <Slider
                   min={0}
                   max={1}
                   step={0.05}
-                  value={isMuted ? 0 : volume}
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
+                  value={[isMuted ? 0 : volume]}
+                  onValueChange={(vals) => {
+                    const next = vals[0];
+                    if (next === undefined) return;
                     setVolume(next);
                     if (next > 0 && isMuted) setIsMuted(false);
                     if (next === 0 && !isMuted) setIsMuted(true);
                   }}
                   aria-label="Preview volume"
-                  className="h-1 w-16 cursor-pointer accent-emerald-500"
+                  className="w-16"
                 />
               </div>
 
               {/* Overlay Stats Toggle */}
-              <button
+              <Button
                 type="button"
+                size="sm"
+                variant={showOverlay ? "outline" : "secondary"}
                 onClick={() => setShowOverlay((v) => !v)}
                 aria-pressed={showOverlay}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 ${
+                className={
                   showOverlay
-                    ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-300"
-                    : "border-border bg-secondary text-zinc-400 hover:text-zinc-200"
-                }`}
+                    ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20 hover:text-emerald-200"
+                    : "border border-border text-zinc-400 hover:text-zinc-200"
+                }
               >
-                <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                <Activity className="size-3.5" aria-hidden="true" />
                 Stats
-              </button>
+              </Button>
             </>
           )}
 
           {/* Enable / Disable Preview Toggle */}
-          <button
+          <Button
             type="button"
+            size="sm"
+            variant={enabled ? "secondary" : "default"}
             onClick={() => onEnabledChange(!enabled)}
             aria-pressed={enabled}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 ${
+            className={
               enabled
-                ? "border-border bg-secondary text-secondary-foreground hover:bg-accent"
-                : "border-emerald-500/50 bg-emerald-600 text-white hover:bg-emerald-500"
-            }`}
+                ? "border border-border"
+                : "bg-emerald-600 text-white hover:bg-emerald-500"
+            }
           >
             {enabled ? (
               <>
-                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                <EyeOff className="size-3.5" aria-hidden="true" />
                 Disable Preview
               </>
             ) : (
               <>
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <Eye className="size-3.5" aria-hidden="true" />
                 Enable Preview
               </>
             )}
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -590,17 +615,19 @@ export function HostPreviewCard({
                   {errorDetail ?? "Unable to start local HLS preview."}
                 </p>
                 {playerState === "error" && (
-                  <button
+                  <Button
                     type="button"
+                    size="xs"
+                    variant="secondary"
                     onClick={() => {
                       onEnabledChange(false);
                       window.setTimeout(() => onEnabledChange(true), 50);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary px-3 py-1 text-xs font-medium text-zinc-200 transition hover:bg-accent"
+                    className="border border-border"
                   >
-                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <RefreshCw className="size-3" aria-hidden="true" />
                     Retry Preview
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
@@ -608,7 +635,7 @@ export function HostPreviewCard({
             {/* Live Overlay Telemetry */}
             {showOverlay && playerState === "playing" && (
               <div className="pointer-events-none absolute inset-x-2.5 top-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-white/10 bg-zinc-950/80 px-2.5 py-1 font-mono text-[11px] text-zinc-200 backdrop-blur-md">
+                <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-white/10 bg-zinc-950/80 px-2.5 py-1 font-mono text-[11px] tabular-nums text-zinc-200 backdrop-blur-md">
                   <span className="inline-flex items-center gap-1 font-semibold text-emerald-300">
                     <Radio className="h-3 w-3" aria-hidden="true" />
                     LIVE
@@ -635,19 +662,20 @@ export function HostPreviewCard({
                 </div>
 
                 {telemetry.latencySec !== null && telemetry.latencySec > 25 && (
-                  <button
+                  <Button
                     type="button"
+                    size="xs"
                     onClick={handleJumpToLive}
-                    className="pointer-events-auto rounded-md border border-emerald-500/40 bg-emerald-600/90 px-2 py-1 text-[10px] font-semibold text-white shadow-sm transition hover:bg-emerald-500"
+                    className="pointer-events-auto h-6 border border-emerald-500/40 bg-emerald-600/90 text-[10px] font-semibold text-white shadow-sm hover:bg-emerald-500"
                   >
                     Jump to Live Edge
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
           </div>
         </div>
       )}
-    </section>
+    </Card>
   );
 }

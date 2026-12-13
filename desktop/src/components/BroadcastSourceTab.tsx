@@ -19,6 +19,24 @@ import {
   VolumeX,
   Film,
 } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { HostPreviewCard } from "@/components/HostPreviewCard";
 import type {
   EgressMode,
@@ -206,35 +224,32 @@ export function BroadcastSourceTab({
       {/* Row 1: Security & Egress + HLS Tuning */}
       <div className="grid gap-4 lg:grid-cols-12">
         {/* Passphrase & Egress */}
-        <section
+        <Card
           aria-labelledby="security-egress-heading"
-          className="rounded-xl border border-border/90 bg-card/85 p-5 shadow-sm lg:col-span-7"
+          className="gap-4 border-border/90 bg-card/85 py-5 lg:col-span-7"
         >
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <CardHeader className="flex flex-row items-center justify-between gap-2 px-5">
+            <div className="flex items-center gap-2.5">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
                 <Shield className="h-4 w-4" aria-hidden="true" />
               </div>
               <div>
-                <h2
-                  id="security-egress-heading"
-                  className="text-sm font-semibold text-foreground"
-                >
+                <CardTitle id="security-egress-heading" className="text-sm">
                   Zero-Knowledge Key &amp; Egress
-                </h2>
-                <p className="text-xs text-muted-foreground">
+                </CardTitle>
+                <CardDescription className="text-xs">
                   AES-GCM + Ed25519 keys are derived from your passphrase
-                </p>
+                </CardDescription>
               </div>
             </div>
             {isRunning && (
-              <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+              <Badge variant="warning" className="text-[11px]">
                 Locked while live
-              </span>
+              </Badge>
             )}
-          </div>
+          </CardHeader>
 
-          <div className="space-y-4">
+          <CardContent className="space-y-4 px-5">
             {/* Passphrase */}
             <div>
               <div className="mb-1.5 flex items-center justify-between">
@@ -245,13 +260,13 @@ export function BroadcastSourceTab({
                   <KeyRound className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                   Stream Passphrase
                 </label>
-                <span className="text-[11px] text-muted-foreground">
+                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                   {passphrase.length} chars
                 </span>
               </div>
               <div className="flex gap-2">
                 <div className="relative flex-1">
-                  <input
+                  <Input
                     id={passphraseId}
                     type={showPassphrase ? "text" : "password"}
                     value={passphrase}
@@ -260,30 +275,34 @@ export function BroadcastSourceTab({
                     placeholder="Enter or generate a 24-character passphrase"
                     autoComplete="off"
                     spellCheck={false}
-                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 pr-9 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="pr-9 font-mono"
                   />
-                  <button
+                  <Button
                     type="button"
+                    size="icon"
+                    variant="ghost"
                     onClick={() => setShowPassphrase((v) => !v)}
                     aria-label={showPassphrase ? "Hide passphrase" : "Show passphrase"}
-                    className="absolute inset-y-0 right-0 flex items-center px-2.5 text-zinc-400 transition hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50"
+                    className="absolute inset-y-0 right-0.5 my-auto size-8 text-zinc-400 hover:text-zinc-100"
                   >
                     {showPassphrase ? (
-                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                      <EyeOff className="size-4" aria-hidden="true" />
                     ) : (
-                      <Eye className="h-4 w-4" aria-hidden="true" />
+                      <Eye className="size-4" aria-hidden="true" />
                     )}
-                  </button>
+                  </Button>
                 </div>
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="default"
                   onClick={onGeneratePassphrase}
                   disabled={isRunning || isBusy}
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-secondary px-3 text-xs font-medium text-secondary-foreground transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                  className="shrink-0 border border-border px-3 text-xs"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <RefreshCw className="size-3.5" aria-hidden="true" />
                   Generate
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -293,63 +312,66 @@ export function BroadcastSourceTab({
                 Egress Mode
               </span>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <button
+                <Button
                   type="button"
+                  variant="outline"
                   disabled={isRunning || isBusy}
                   aria-pressed={egressMode === "p2p"}
                   onClick={() => onEgressModeChange("p2p")}
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 disabled:cursor-not-allowed disabled:opacity-60 ${
+                  className={`h-auto items-center justify-start gap-2 whitespace-normal rounded-lg px-3 py-2 text-left text-xs ${
                     egressMode === "p2p"
-                      ? "border-emerald-500/60 bg-emerald-500/12 text-emerald-200"
+                      ? "border-emerald-500/60 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/18 hover:text-emerald-100"
                       : "border-border bg-zinc-950/60 text-zinc-300 hover:bg-zinc-900"
                   }`}
                 >
-                  <Network className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <Network className="size-4 shrink-0 text-emerald-400" aria-hidden="true" />
                   <div>
                     <div className="font-medium">Direct P2P (No Tunnel)</div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[11px] font-normal text-muted-foreground">
                       WebRTC Peer #0 · zero 429s
                     </div>
                   </div>
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
                   disabled={isRunning || isBusy}
                   aria-pressed={egressMode === "quicktunnel"}
                   onClick={() => onEgressModeChange("quicktunnel")}
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 disabled:cursor-not-allowed disabled:opacity-60 ${
+                  className={`h-auto items-center justify-start gap-2 whitespace-normal rounded-lg px-3 py-2 text-left text-xs ${
                     egressMode === "quicktunnel"
-                      ? "border-emerald-500/60 bg-emerald-500/12 text-emerald-200"
+                      ? "border-emerald-500/60 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/18 hover:text-emerald-100"
                       : "border-border bg-zinc-950/60 text-zinc-300 hover:bg-zinc-900"
                   }`}
                 >
-                  <Globe className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                  <Globe className="size-4 shrink-0 text-amber-400" aria-hidden="true" />
                   <div>
                     <div className="font-medium">Cloudflare Tunnel</div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[11px] font-normal text-muted-foreground">
                       Ephemeral HTTPS fallback
                     </div>
                   </div>
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
                   disabled={isRunning || isBusy}
                   aria-pressed={egressMode === "custom"}
                   onClick={() => onEgressModeChange("custom")}
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 disabled:cursor-not-allowed disabled:opacity-60 ${
+                  className={`h-auto items-center justify-start gap-2 whitespace-normal rounded-lg px-3 py-2 text-left text-xs ${
                     egressMode === "custom"
-                      ? "border-emerald-500/60 bg-emerald-500/12 text-emerald-200"
+                      ? "border-emerald-500/60 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/18 hover:text-emerald-100"
                       : "border-border bg-zinc-950/60 text-zinc-300 hover:bg-zinc-900"
                   }`}
                 >
-                  <Link2 className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
+                  <Link2 className="size-4 shrink-0 text-sky-400" aria-hidden="true" />
                   <div>
                     <div className="font-medium">Custom URL</div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[11px] font-normal text-muted-foreground">
                       Caddy / named tunnel
                     </div>
                   </div>
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -361,109 +383,108 @@ export function BroadcastSourceTab({
                 >
                   Public Base URL
                 </label>
-                <input
+                <Input
                   id={customUrlId}
                   type="url"
                   value={publicBaseUrl}
                   onChange={(e) => onPublicBaseUrlChange(e.target.value)}
                   disabled={isRunning || isBusy}
                   placeholder="https://stream.example.com"
-                  className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                  className="font-mono"
                 />
               </div>
             )}
-          </div>
-        </section>
+          </CardContent>
+        </Card>
 
         {/* HLS Tuning */}
-        <section
+        <Card
           aria-labelledby="hls-tuning-heading"
-          className="rounded-xl border border-border/90 bg-card/85 p-5 shadow-sm lg:col-span-5"
+          className="gap-4 border-border/90 bg-card/85 py-5 lg:col-span-5"
         >
-          <div className="mb-4 flex items-center gap-2">
+          <CardHeader className="flex flex-row items-center gap-2.5 px-5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-800 text-zinc-300">
               <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
-              <h2
-                id="hls-tuning-heading"
-                className="text-sm font-semibold text-foreground"
-              >
+              <CardTitle id="hls-tuning-heading" className="text-sm">
                 HLS Segment &amp; Buffer Tuning
-              </h2>
-              <p className="text-xs text-muted-foreground">
+              </CardTitle>
+              <CardDescription className="text-xs">
                 Encrypted fMP4 segments stored in RAM disk
-              </p>
+              </CardDescription>
             </div>
-          </div>
+          </CardHeader>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label
-                htmlFor={segTimeId}
-                className="mb-1.5 block text-xs font-medium text-zinc-300"
-              >
-                Segment Size (sec)
-              </label>
-              <input
-                id={segTimeId}
-                type="number"
-                min={2}
-                max={30}
-                step={1}
-                value={hlsSegmentTime}
-                onChange={(e) =>
-                  onHlsSegmentTimeChange(Math.max(1, Number(e.target.value) || 10))
-                }
-                disabled={isRunning || isBusy}
-                className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
-              />
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Default: 10s
-              </p>
+          <CardContent className="px-5">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor={segTimeId}
+                  className="mb-1.5 block text-xs font-medium text-zinc-300"
+                >
+                  Segment Size (sec)
+                </label>
+                <Input
+                  id={segTimeId}
+                  type="number"
+                  min={2}
+                  max={30}
+                  step={1}
+                  value={hlsSegmentTime}
+                  onChange={(e) =>
+                    onHlsSegmentTimeChange(Math.max(1, Number(e.target.value) || 10))
+                  }
+                  disabled={isRunning || isBusy}
+                  className="font-mono tabular-nums"
+                />
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Default: 10s
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor={listSizeId}
+                  className="mb-1.5 block text-xs font-medium text-zinc-300"
+                >
+                  Playlist Size (segments)
+                </label>
+                <Input
+                  id={listSizeId}
+                  type="number"
+                  min={3}
+                  max={60}
+                  step={1}
+                  value={hlsListSize}
+                  onChange={(e) =>
+                    onHlsListSizeChange(Math.max(3, Number(e.target.value) || 12))
+                  }
+                  disabled={isRunning || isBusy}
+                  className="font-mono tabular-nums"
+                />
+                <p className="mt-1 text-[11px] tabular-nums text-muted-foreground">
+                  Default: 12 (~{hlsSegmentTime * hlsListSize}s window)
+                </p>
+              </div>
             </div>
 
-            <div>
-              <label
-                htmlFor={listSizeId}
-                className="mb-1.5 block text-xs font-medium text-zinc-300"
-              >
-                Playlist Size (segments)
-              </label>
-              <input
-                id={listSizeId}
-                type="number"
-                min={3}
-                max={60}
-                step={1}
-                value={hlsListSize}
-                onChange={(e) =>
-                  onHlsListSizeChange(Math.max(3, Number(e.target.value) || 12))
-                }
-                disabled={isRunning || isBusy}
-                className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
-              />
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Default: 12 (~{hlsSegmentTime * hlsListSize}s window)
-              </p>
+            <div className="mt-4 rounded-lg border border-border/70 bg-zinc-950/60 p-3 text-xs text-zinc-400">
+              <div className="flex items-center justify-between">
+                <span>Rolling DVR window</span>
+                <span className="font-mono font-medium tabular-nums text-zinc-200">
+                  {hlsSegmentTime * hlsListSize} seconds
+                </span>
+              </div>
+              <div className="mt-1 flex items-center justify-between">
+                <span>Cipher</span>
+                <span className="font-mono text-emerald-400">
+                  AES-128-GCM + Ed25519
+                </span>
+              </div>
             </div>
-          </div>
-
-          <div className="mt-4 rounded-lg border border-border/70 bg-zinc-950/60 p-3 text-xs text-zinc-400">
-            <div className="flex items-center justify-between">
-              <span>Rolling DVR window</span>
-              <span className="font-mono font-medium text-zinc-200">
-                {hlsSegmentTime * hlsListSize} seconds
-              </span>
-            </div>
-            <div className="mt-1 flex items-center justify-between">
-              <span>Cipher</span>
-              <span className="font-mono text-emerald-400">
-                AES-128-GCM + Ed25519
-              </span>
-            </div>
-          </div>
-        </section>
+          </CardContent>
+        </Card>
       </div>
 
       {/* Row 2: Source Selector Cards */}
@@ -487,15 +508,16 @@ export function BroadcastSourceTab({
             const Icon = card.icon;
             const selected = sourceMode === card.id;
             return (
-              <button
+              <Button
                 key={card.id}
                 type="button"
+                variant="outline"
                 disabled={isRunning || isBusy}
                 aria-pressed={selected}
                 onClick={() => onSourceModeChange(card.id)}
-                className={`group flex flex-col items-start rounded-xl border p-4 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:opacity-65 ${
+                className={`group h-auto flex-col items-start justify-start gap-0 whitespace-normal rounded-xl p-4 text-left ${
                   selected
-                    ? "border-emerald-500/70 bg-emerald-500/10 shadow-[0_0_0_1px_rgba(16,185,129,0.2)]"
+                    ? "border-emerald-500/70 bg-emerald-500/10 shadow-[0_0_0_1px_rgba(16,185,129,0.2)] hover:bg-emerald-500/15"
                     : "border-border/90 bg-card/75 hover:border-zinc-700 hover:bg-card"
                 }`}
               >
@@ -510,24 +532,27 @@ export function BroadcastSourceTab({
                     <Icon className="h-4 w-4" aria-hidden="true" />
                   </div>
                   {selected && (
-                    <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                    <Badge
+                      variant="success"
+                      className="rounded-full text-[10px] font-semibold uppercase tracking-wider"
+                    >
                       Selected
-                    </span>
+                    </Badge>
                   )}
                 </div>
                 <div className="text-sm font-semibold text-foreground">
                   {card.title}
                 </div>
-                <div className="mt-0.5 text-xs text-muted-foreground">
+                <div className="mt-0.5 text-xs font-normal text-muted-foreground">
                   {card.subtitle}
                 </div>
-              </button>
+              </Button>
             );
           })}
         </div>
 
         {/* Active Source Detail Panel */}
-        <div className="rounded-xl border border-border/90 bg-card/85 p-5 shadow-sm">
+        <Card className="gap-0 border-border/90 bg-card/85 p-5">
           {sourceMode === "screencast" && (
             <div className="grid gap-5 lg:grid-cols-12">
               <div className="space-y-3 lg:col-span-5">
@@ -551,35 +576,37 @@ export function BroadcastSourceTab({
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   {!screencastStream ? (
-                    <button
+                    <Button
                       type="button"
                       onClick={onStartScreenCapture}
                       disabled={isBusy}
-                      className="inline-flex h-9 items-center gap-2 rounded-lg bg-emerald-600 px-3.5 text-xs font-medium text-white transition hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:opacity-50"
+                      className="bg-emerald-600 text-xs text-white hover:bg-emerald-500"
                     >
-                      <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Video className="size-3.5" aria-hidden="true" />
                       Select Screen / Window
-                    </button>
+                    </Button>
                   ) : (
                     <>
-                      <button
+                      <Button
                         type="button"
+                        variant="secondary"
                         onClick={onStartScreenCapture}
                         disabled={isRunning || isBusy}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-secondary px-3 text-xs font-medium text-secondary-foreground transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                        className="border border-border text-xs"
                       >
-                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <RefreshCw className="size-3.5" aria-hidden="true" />
                         Change Source
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
+                        variant="outline"
                         onClick={onStopScreenCapture}
                         disabled={isBusy}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/15 px-3 text-xs font-medium text-red-300 transition hover:bg-red-500/25 disabled:opacity-50"
+                        className="border-red-500/40 bg-red-500/15 text-xs text-red-300 hover:bg-red-500/25 hover:text-red-200"
                       >
-                        <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Square className="size-3.5" aria-hidden="true" />
                         {isRunning ? "Stop Capture & Broadcast" : "Release Capture"}
-                      </button>
+                      </Button>
                     </>
                   )}
                 </div>
@@ -618,7 +645,7 @@ export function BroadcastSourceTab({
                   </div>
                   <div className="flex items-center justify-between">
                     <span className="text-muted-foreground">WebSocket Pipe</span>
-                    <span className="font-mono text-zinc-200">
+                    <span className="font-mono tabular-nums text-zinc-200">
                       {screencastStatus.wsState}
                       {screencastStatus.wsState === "streaming" &&
                         ` (${screencastStatus.chunksSent} chunks · ${formatBytes(screencastStatus.bytesSent)})`}
@@ -633,9 +660,11 @@ export function BroadcastSourceTab({
                     </div>
                   )}
                   {screencastStatus.error && (
-                    <div className="mt-1 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">
-                      {screencastStatus.error}
-                    </div>
+                    <Alert variant="destructive" className="mt-1 rounded-md px-2.5 py-1.5">
+                      <AlertDescription className="text-[11px] text-red-300">
+                        {screencastStatus.error}
+                      </AlertDescription>
+                    </Alert>
                   )}
                 </div>
               </div>
@@ -700,7 +729,7 @@ export function BroadcastSourceTab({
                   >
                     Local RTMP Port
                   </label>
-                  <input
+                  <Input
                     id={rtmpPortId}
                     type="number"
                     min={1024}
@@ -710,7 +739,7 @@ export function BroadcastSourceTab({
                       onRtmpPortChange(Number(e.target.value) || 11935)
                     }
                     disabled={isRunning || isBusy}
-                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="font-mono tabular-nums"
                   />
                 </div>
                 <div>
@@ -720,7 +749,7 @@ export function BroadcastSourceTab({
                   >
                     Username (optional)
                   </label>
-                  <input
+                  <Input
                     id={rtmpUserId}
                     type="text"
                     value={rtmpUsername}
@@ -728,7 +757,7 @@ export function BroadcastSourceTab({
                     disabled={isRunning || isBusy}
                     placeholder="stream"
                     autoComplete="off"
-                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="font-mono"
                   />
                 </div>
                 <div>
@@ -739,7 +768,7 @@ export function BroadcastSourceTab({
                     Password (optional)
                   </label>
                   <div className="relative">
-                    <input
+                    <Input
                       id={rtmpPassId}
                       type={showRtmpPassword ? "text" : "password"}
                       value={rtmpPassword}
@@ -747,22 +776,24 @@ export function BroadcastSourceTab({
                       disabled={isRunning || isBusy}
                       placeholder="Optional ingest secret"
                       autoComplete="off"
-                      className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 pr-9 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="pr-9 font-mono"
                     />
-                    <button
+                    <Button
                       type="button"
+                      size="icon"
+                      variant="ghost"
                       onClick={() => setShowRtmpPassword((v) => !v)}
                       aria-label={
                         showRtmpPassword ? "Hide RTMP password" : "Show RTMP password"
                       }
-                      className="absolute inset-y-0 right-0 flex items-center px-2.5 text-zinc-400 hover:text-zinc-100"
+                      className="absolute inset-y-0 right-0.5 my-auto size-8 text-zinc-400 hover:text-zinc-100"
                     >
                       {showRtmpPassword ? (
-                        <EyeOff className="h-4 w-4" aria-hidden="true" />
+                        <EyeOff className="size-4" aria-hidden="true" />
                       ) : (
-                        <Eye className="h-4 w-4" aria-hidden="true" />
+                        <Eye className="size-4" aria-hidden="true" />
                       )}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               </div>
@@ -773,23 +804,25 @@ export function BroadcastSourceTab({
                     <span className="font-medium text-zinc-300">
                       OBS / RTMP Ingest URL
                     </span>
-                    <button
+                    <Button
                       type="button"
+                      size="xs"
+                      variant="ghost"
                       onClick={() => copyText("rtmpUrl", effectiveRtmpUrl)}
-                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-emerald-400 transition hover:bg-emerald-500/15"
+                      className="h-6 px-2 text-[11px] text-emerald-400 hover:bg-emerald-500/15 hover:text-emerald-300"
                     >
                       {copiedKey === "rtmpUrl" ? (
                         <>
-                          <Check className="h-3 w-3" aria-hidden="true" />
+                          <Check className="size-3" aria-hidden="true" />
                           Copied
                         </>
                       ) : (
                         <>
-                          <Copy className="h-3 w-3" aria-hidden="true" />
+                          <Copy className="size-3" aria-hidden="true" />
                           Copy URL
                         </>
                       )}
-                    </button>
+                    </Button>
                   </div>
                   <code className="block overflow-x-auto rounded border border-border/60 bg-zinc-900/90 px-3 py-2 font-mono text-xs text-emerald-300">
                     {effectiveRtmpUrl}
@@ -801,23 +834,25 @@ export function BroadcastSourceTab({
                     <span className="font-medium text-zinc-300">
                       FFmpeg Pipe One-Liner
                     </span>
-                    <button
+                    <Button
                       type="button"
+                      size="xs"
+                      variant="ghost"
                       onClick={() => copyText("ffmpegCmd", ffmpegCommand)}
-                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-emerald-400 transition hover:bg-emerald-500/15"
+                      className="h-6 px-2 text-[11px] text-emerald-400 hover:bg-emerald-500/15 hover:text-emerald-300"
                     >
                       {copiedKey === "ffmpegCmd" ? (
                         <>
-                          <Check className="h-3 w-3" aria-hidden="true" />
+                          <Check className="size-3" aria-hidden="true" />
                           Copied
                         </>
                       ) : (
                         <>
-                          <Copy className="h-3 w-3" aria-hidden="true" />
+                          <Copy className="size-3" aria-hidden="true" />
                           Copy Command
                         </>
                       )}
-                    </button>
+                    </Button>
                   </div>
                   <code className="block overflow-x-auto whitespace-nowrap rounded border border-border/60 bg-zinc-900/90 px-3 py-2 font-mono text-xs text-zinc-200">
                     {ffmpegCommand}
@@ -853,14 +888,14 @@ export function BroadcastSourceTab({
                   >
                     Media / Stream URL
                   </label>
-                  <input
+                  <Input
                     id={ytdlpUrlId}
                     type="url"
                     value={ytdlpUrl}
                     onChange={(e) => onYtdlpUrlChange(e.target.value)}
                     disabled={isRunning || isBusy}
                     placeholder="https://www.youtube.com/watch?v=..."
-                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="font-mono"
                   />
                 </div>
                 <div className="sm:col-span-4">
@@ -870,14 +905,14 @@ export function BroadcastSourceTab({
                   >
                     Start Timestamp (optional)
                   </label>
-                  <input
+                  <Input
                     id={ytdlpStartId}
                     type="text"
                     value={ytdlpStartTime}
                     onChange={(e) => onYtdlpStartTimeChange(e.target.value)}
                     disabled={isRunning || isBusy}
                     placeholder="4688 or 1:18:08"
-                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="font-mono"
                   />
                 </div>
               </div>
@@ -891,23 +926,24 @@ export function BroadcastSourceTab({
                   >
                     Max Resolution / Format
                   </label>
-                  <select
-                    id="ytdlp-quality"
+                  <Select
                     value={ytdlpQuality}
-                    onChange={(e) =>
-                      onYtdlpQualityChange(e.target.value as YtdlpQuality)
-                    }
+                    onValueChange={(v) => onYtdlpQualityChange(v as YtdlpQuality)}
                     disabled={isRunning || isBusy}
-                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-2.5 text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    <option value="360p">360p (Low bandwidth)</option>
-                    <option value="480p">480p (SD)</option>
-                    <option value="720p">720p (HD · Recommended)</option>
-                    <option value="1080p">1080p (Full HD)</option>
-                    <option value="1440p">1440p (2K)</option>
-                    <option value="best">Best Available</option>
-                    <option value="custom">Custom -f selector…</option>
-                  </select>
+                    <SelectTrigger id="ytdlp-quality">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="360p">360p (Low bandwidth)</SelectItem>
+                      <SelectItem value="480p">480p (SD)</SelectItem>
+                      <SelectItem value="720p">720p (HD · Recommended)</SelectItem>
+                      <SelectItem value="1080p">1080p (Full HD)</SelectItem>
+                      <SelectItem value="1440p">1440p (2K)</SelectItem>
+                      <SelectItem value="best">Best Available</SelectItem>
+                      <SelectItem value="custom">Custom -f selector…</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div>
@@ -917,19 +953,20 @@ export function BroadcastSourceTab({
                   >
                     Piping Method
                   </label>
-                  <select
-                    id="ytdlp-pipe-mode"
+                  <Select
                     value={ytdlpPipeMode}
-                    onChange={(e) =>
-                      onYtdlpPipeModeChange(e.target.value as YtdlpPipeMode)
-                    }
+                    onValueChange={(v) => onYtdlpPipeModeChange(v as YtdlpPipeMode)}
                     disabled={isRunning || isBusy}
-                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-2.5 text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    <option value="dual-pipe">Dual-Pipe HD (bv* + ba, zero 403)</option>
-                    <option value="single-pipe">Single-Pipe Fast (b via stdin)</option>
-                    <option value="direct-url">Direct URL (yt-dlp -g)</option>
-                  </select>
+                    <SelectTrigger id="ytdlp-pipe-mode">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="dual-pipe">Dual-Pipe HD (bv* + ba, zero 403)</SelectItem>
+                      <SelectItem value="single-pipe">Single-Pipe Fast (b via stdin)</SelectItem>
+                      <SelectItem value="direct-url">Direct URL (yt-dlp -g)</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div>
@@ -939,22 +976,23 @@ export function BroadcastSourceTab({
                   >
                     FFmpeg Video Bitrate
                   </label>
-                  <select
-                    id="ytdlp-bitrate"
+                  <Select
                     value={ytdlpBitrate}
-                    onChange={(e) =>
-                      onYtdlpBitrateChange(e.target.value as YtdlpBitrate)
-                    }
+                    onValueChange={(v) => onYtdlpBitrateChange(v as YtdlpBitrate)}
                     disabled={isRunning || isBusy}
-                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-2.5 text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    <option value="1000k">1 Mbps (Light)</option>
-                    <option value="2000k">2 Mbps (Balanced · Default)</option>
-                    <option value="3500k">3.5 Mbps (Crisp 720p/1080p)</option>
-                    <option value="5000k">5 Mbps (High 1080p)</option>
-                    <option value="8000k">8 Mbps (Ultra / 1440p)</option>
-                    <option value="copy">Stream Copy (-c copy, zero CPU)</option>
-                  </select>
+                    <SelectTrigger id="ytdlp-bitrate">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="1000k">1 Mbps (Light)</SelectItem>
+                      <SelectItem value="2000k">2 Mbps (Balanced · Default)</SelectItem>
+                      <SelectItem value="3500k">3.5 Mbps (Crisp 720p/1080p)</SelectItem>
+                      <SelectItem value="5000k">5 Mbps (High 1080p)</SelectItem>
+                      <SelectItem value="8000k">8 Mbps (Ultra / 1440p)</SelectItem>
+                      <SelectItem value="copy">Stream Copy (-c copy, zero CPU)</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
 
@@ -967,14 +1005,14 @@ export function BroadcastSourceTab({
                     >
                       Custom yt-dlp Format (<code className="font-mono">-f</code>)
                     </label>
-                    <input
+                    <Input
                       id="ytdlp-custom-fmt"
                       type="text"
                       value={ytdlpCustomFormat}
                       onChange={(e) => onYtdlpCustomFormatChange(e.target.value)}
                       disabled={isRunning || isBusy}
                       placeholder="bv*[height<=1080][ext=webm]/b"
-                      className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="font-mono"
                     />
                   </div>
                 )}
@@ -986,14 +1024,14 @@ export function BroadcastSourceTab({
                   >
                     Extra yt-dlp Flags (optional)
                   </label>
-                  <input
+                  <Input
                     id="ytdlp-extra-args"
                     type="text"
                     value={ytdlpExtraArgs}
                     onChange={(e) => onYtdlpExtraArgsChange(e.target.value)}
                     disabled={isRunning || isBusy}
                     placeholder="--cookies-from-browser firefox --live-from-start"
-                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="font-mono"
                   />
                 </div>
               </div>
@@ -1007,7 +1045,7 @@ export function BroadcastSourceTab({
               </p>
             </div>
           )}
-        </div>
+        </Card>
       </section>
     </div>
   );

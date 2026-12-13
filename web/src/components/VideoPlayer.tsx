@@ -1,4 +1,5 @@
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type RefObject,
@@ -271,6 +272,32 @@ export function VideoPlayer({
     setHoverSecAgo(Math.round((1 - ratio) * seekSpanSec));
   };
 
+  const handleScrubKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const v = videoRef.current;
+    if (!v || v.seekable.length === 0) return;
+    const rawStart = v.seekable.start(0);
+    const end = v.seekable.end(v.seekable.length - 1);
+    const span = Math.max(0, Math.min(DEFAULT_BACK_BUFFER_SEC, end - rawStart));
+    const clampedStart = Math.max(rawStart, end - span);
+
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      v.currentTime = Math.max(clampedStart, v.currentTime - 5);
+      resetIdleTimer();
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      v.currentTime = Math.min(end, v.currentTime + 5);
+      resetIdleTimer();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      v.currentTime = clampedStart;
+      resetIdleTimer();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      jumpToLive();
+    }
+  };
+
   const atLiveEdge = behindLiveSec <= 12;
 
   return (
@@ -298,14 +325,16 @@ export function VideoPlayer({
 
       {/* Center play button when paused */}
       {!isPlaying && (
-        <button
+        <Button
           type="button"
+          size="icon"
+          variant="ghost"
           onClick={togglePlay}
           aria-label="Play stream"
-          className="absolute inset-0 m-auto flex h-16 w-16 items-center justify-center rounded-full border border-white/20 bg-zinc-950/75 text-white shadow-2xl backdrop-blur-sm transition hover:scale-105 hover:bg-primary hover:text-primary-foreground cursor-pointer"
+          className="absolute inset-0 m-auto size-16 rounded-full border border-white/20 bg-zinc-950/75 text-white shadow-2xl backdrop-blur-sm transition hover:scale-105 hover:bg-primary hover:text-primary-foreground"
         >
-          <Play className="ml-0.5 h-7 w-7 fill-current" />
-        </button>
+          <Play className="ml-0.5 size-7 fill-current" />
+        </Button>
       )}
 
       {/* Custom shadcn Bottom Controls Overlay */}
@@ -323,9 +352,10 @@ export function VideoPlayer({
           aria-valuemax={seekSpanSec}
           aria-valuenow={Math.max(0, seekSpanSec - behindLiveSec)}
           onClick={handleScrubClick}
+          onKeyDown={handleScrubKeyDown}
           onMouseMove={handleScrubMove}
           onMouseLeave={() => setHoverSecAgo(null)}
-          className="group/scrub relative mb-2.5 flex h-4 cursor-pointer items-center"
+          className="group/scrub relative mb-2.5 flex h-4 cursor-pointer items-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         >
           {hoverSecAgo !== null && seekSpanSec > 0 && (
             <div
