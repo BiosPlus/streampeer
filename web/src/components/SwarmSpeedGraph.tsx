@@ -8,12 +8,13 @@ import {
   formatSpeed,
 } from "@/ui/swarmHud";
 
-type PeriodSeconds = 60 | 300 | 900;
+type PeriodMode = "video" | 60 | 300 | 900;
 
-const PERIOD_OPTIONS: readonly { label: string; seconds: PeriodSeconds }[] = [
-  { label: "1m", seconds: 60 },
-  { label: "5m", seconds: 300 },
-  { label: "15m", seconds: 900 },
+const PERIOD_OPTIONS: readonly { label: string; value: PeriodMode }[] = [
+  { label: "Video", value: "video" },
+  { label: "1m", value: 60 },
+  { label: "5m", value: 300 },
+  { label: "15m", value: 900 },
 ];
 
 const PIECE_BAR_CLASSES: Record<PieceStatus, string> = {
@@ -52,10 +53,15 @@ function formatAxisTime(secondsAgo: number): string {
 }
 
 export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
-  const [periodSec, setPeriodSec] = useState<PeriodSeconds>(300);
+  const [periodMode, setPeriodMode] = useState<PeriodMode>("video");
   const [showUpload, setShowUpload] = useState(true);
   const [showDownload, setShowDownload] = useState(true);
   const [showHorizon, setShowHorizon] = useState(true);
+
+  const periodSec =
+    periodMode === "video"
+      ? Math.max(20, stats.videoTimelineSec || stats.pieceHistorySec || 120)
+      : periodMode;
 
   const { p2pCount, httpCount, totalLoadedPieces } = useMemo(() => {
     let p2p = 0;
@@ -166,10 +172,10 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
           </div>
         </div>
 
-        {/* Strictly single horizontal line, never wraps */}
+        {/* Strictly single horizontal line, never wraps, with live playhead marker */}
         <div className="flex items-center gap-2.5">
           <div
-            className="flex h-5 w-full flex-nowrap items-stretch overflow-hidden rounded-sm border border-border bg-muted/40"
+            className="relative flex h-5 w-full flex-nowrap items-stretch overflow-hidden rounded-sm border border-border bg-muted/40"
             role="img"
             aria-label={`Horizontal piece availability timeline covering ${stats.pieceHistorySec} seconds`}
           >
@@ -178,15 +184,22 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
                 Waiting for encrypted HLS segments…
               </div>
             ) : (
-              stats.pieces.map((piece, idx) => (
+              <>
+                {stats.pieces.map((piece, idx) => (
+                  <div
+                    key={piece.id}
+                    title={`Segment #${piece.id} • ${PIECE_LABELS[piece.status]}${
+                      piece.bytesLength > 0 ? ` • ${formatBytes(piece.bytesLength)}` : ""
+                    } • ~${Math.max(0, (stats.pieces.length - 1 - idx) * piece.durationSec).toFixed(0)}s ago`}
+                    className={`h-full min-w-[2px] flex-1 border-r border-background/25 last:border-r-0 ${PIECE_BAR_CLASSES[piece.status]}`}
+                  />
+                ))}
                 <div
-                  key={piece.id}
-                  title={`Segment #${piece.id} • ${PIECE_LABELS[piece.status]}${
-                    piece.bytesLength > 0 ? ` • ${formatBytes(piece.bytesLength)}` : ""
-                  } • ~${Math.max(0, (stats.pieces.length - 1 - idx) * piece.durationSec).toFixed(0)}s ago`}
-                  className={`h-full min-w-[2px] flex-1 border-r border-background/25 last:border-r-0 ${PIECE_BAR_CLASSES[piece.status]}`}
+                  style={{ left: `${Math.max(0, Math.min(100, stats.playheadRatio * 100))}%` }}
+                  title="Current playhead position"
+                  className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 bg-white shadow-[0_0_6px_rgba(255,255,255,0.9)]"
                 />
-              ))
+              </>
             )}
           </div>
           <span className="w-12 shrink-0 text-right font-mono text-xs tabular-nums text-muted-foreground">
@@ -238,14 +251,14 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
           </div>
 
           <div className="flex items-center gap-1">
-            <span className="mr-1 text-[11px] text-muted-foreground">Period:</span>
+            <span className="mr-1 text-[11px] text-muted-foreground">Window:</span>
             {PERIOD_OPTIONS.map((opt) => (
               <Button
-                key={opt.seconds}
+                key={String(opt.value)}
                 type="button"
                 size="sm"
-                variant={periodSec === opt.seconds ? "secondary" : "ghost"}
-                onClick={() => setPeriodSec(opt.seconds)}
+                variant={periodMode === opt.value ? "secondary" : "ghost"}
+                onClick={() => setPeriodMode(opt.value)}
                 className="h-6 px-2 text-[11px]"
               >
                 {opt.label}

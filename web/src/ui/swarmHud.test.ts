@@ -29,6 +29,8 @@ function makeStats(
     downloadBps: 0,
     uploadBps: 0,
     pieceHistorySec: 0,
+    videoTimelineSec: 0,
+    playheadRatio: 1,
     speedHistory: [],
     ...overrides,
   };

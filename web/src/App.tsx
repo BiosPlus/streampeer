@@ -29,6 +29,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { SwarmBottomPanel } from "@/components/SwarmBottomPanel";
 import { SwarmHudOverlay } from "@/components/SwarmHudOverlay";
+import { VideoPlayer } from "@/components/VideoPlayer";
 import {
   DecryptionError,
   type DecryptedInvite,
@@ -419,22 +420,17 @@ export function App() {
       ) : (
         /* Player Stage */
         <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-5 sm:px-6">
-          <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-border bg-black shadow-2xl">
-            <video
-              ref={videoRef}
-              id="stream-video"
-              className="h-full w-full bg-black object-contain"
-              controls
-              playsInline
-              autoPlay
-              muted
-            />
-            {hudVisible && (
-              <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex justify-end">
-                <SwarmHudOverlay stats={stats} natWarning={natWarning} />
-              </div>
-            )}
-          </div>
+          <VideoPlayer
+            videoRef={videoRef}
+            stats={stats}
+            overlay={
+              hudVisible ? (
+                <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex justify-end">
+                  <SwarmHudOverlay stats={stats} natWarning={natWarning} />
+                </div>
+              ) : null
+            }
+          />
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-card/60 px-4 py-2 text-xs">
             <p role="status" aria-live="polite" className="text-foreground">

@@ -16,11 +16,12 @@ export const DEFAULT_ANNOUNCE_TRACKERS: readonly string[] = [
 
 export const LIVE_SYNC_DURATION_COUNT = 4;
 export const LIVE_MAX_LATENCY_DURATION_COUNT = 8;
+export const DEFAULT_BACK_BUFFER_SEC = 120;
 
 export const DEFAULT_RAM_LIMIT_MIB = 512;
 export const MIN_RAM_LIMIT_MIB = 64;
 export const MAX_RAM_LIMIT_MIB = 4096;
-const MAX_TRACKED_PIECES = 120;
+const MAX_TRACKED_PIECES = Math.ceil(DEFAULT_BACK_BUFFER_SEC / 2);
 
 export type PieceStatus = "loading" | "p2p" | "http" | "error";
 
@@ -63,6 +64,8 @@ export interface SwarmStatsSnapshot {
   downloadBps: number;
   uploadBps: number;
   pieceHistorySec: number;
+  videoTimelineSec: number;
+  playheadRatio: number;
   speedHistory: readonly TelemetrySample[];
 }
 
@@ -119,6 +122,8 @@ export function computeSwarmSnapshot(
     downloadBps?: number;
     uploadBps?: number;
     pieceHistorySec?: number;
+    videoTimelineSec?: number;
+    playheadRatio?: number;
     speedHistory?: readonly TelemetrySample[];
   }
 ): SwarmStatsSnapshot {
@@ -147,6 +152,8 @@ export function computeSwarmSnapshot(
     downloadBps: diagnostics?.downloadBps ?? 0,
     uploadBps: diagnostics?.uploadBps ?? 0,
     pieceHistorySec: diagnostics?.pieceHistorySec ?? 0,
+    videoTimelineSec: diagnostics?.videoTimelineSec ?? 0,
+    playheadRatio: diagnostics?.playheadRatio ?? 1,
     speedHistory: diagnostics?.speedHistory ?? [],
   };
 }
@@ -221,10 +228,29 @@ export function createStreamPlayer(
       bytesLength: bytesLength || existing?.bytesLength || 0,
       durationSec: dur,
     });
-    if (pieceMap.size > MAX_TRACKED_PIECES) {
+    // Cull old pieces beyond the back-buffer window so memory & timeline stay bounded
+    while (pieceMap.size > MAX_TRACKED_PIECES) {
       const oldestKey = Math.min(...pieceMap.keys());
       pieceMap.delete(oldestKey);
     }
+  };
+
+  const getVideoTimelineMetrics = (): { videoTimelineSec: number; playheadRatio: number } => {
+    try {
+      const seekable = videoEl.seekable;
+      if (seekable && seekable.length > 0) {
+        const start = seekable.start(0);
+        const end = seekable.end(seekable.length - 1);
+        const span = Math.max(0, Math.min(DEFAULT_BACK_BUFFER_SEC, end - start));
+        const clampedStart = Math.max(start, end - span);
+        const ratio =
+          span > 0 ? Math.max(0, Math.min(1, (videoEl.currentTime - clampedStart) / span)) : 1;
+        return { videoTimelineSec: Math.round(span), playheadRatio: ratio };
+      }
+    } catch {
+      // Ignore detached media element errors
+    }
+    return { videoTimelineSec: 0, playheadRatio: 1 };
   };
 
   const getSortedPieces = (): SegmentPiece[] =>
@@ -251,6 +277,7 @@ export function createStreamPlayer(
     const pieces = getSortedPieces();
     const rawDownloaded = bytesDownloadedP2P + bytesDownloadedHttp;
     const pieceHistorySec = computePieceHistorySec(pieces);
+    const { videoTimelineSec, playheadRatio } = getVideoTimelineMetrics();
     return computeSwarmSnapshot(
       connectedPeerIds.size,
       chokedPeers,
@@ -269,6 +296,8 @@ export function createStreamPlayer(
         downloadBps: currentDownloadBps,
         uploadBps: currentUploadBps,
         pieceHistorySec,
+        videoTimelineSec: videoTimelineSec || pieceHistorySec,
+        playheadRatio,
         speedHistory: [...speedHistory],
       }
     );
@@ -425,6 +454,7 @@ export function createStreamPlayer(
     loader: WrappedDefaultLoader as unknown as HlsConfig["loader"],
     liveSyncDurationCount: LIVE_SYNC_DURATION_COUNT,
     liveMaxLatencyDurationCount: LIVE_MAX_LATENCY_DURATION_COUNT,
+    backBufferLength: DEFAULT_BACK_BUFFER_SEC,
   };
 
   const hls = new Hls(hlsConfig);
