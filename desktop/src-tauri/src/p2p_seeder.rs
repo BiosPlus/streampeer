@@ -5,7 +5,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -20,7 +20,7 @@ use tokio::{
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 use webrtc::{
-    api::APIBuilder,
+    api::{APIBuilder, API},
     data_channel::{data_channel_message::DataChannelMessage, RTCDataChannel},
     ice_transport::ice_server::RTCIceServer,
     peer_connection::{
@@ -46,9 +46,11 @@ const STUN_SERVERS: &[&str] = &[
 
 const CHUNK_SIZE: usize = 16_384;
 const MAX_BUFFERED_AMOUNT: usize = 262_144;
-const OFFER_BATCH_SIZE: usize = 4;
+const OFFER_BATCH_SIZE: usize = 2;
+const MAX_PENDING_OFFERS: usize = 6;
+const PENDING_OFFER_TTL: Duration = Duration::from_secs(35);
 const ICE_GATHER_TIMEOUT: Duration = Duration::from_millis(2500);
-const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(15);
+const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(25);
 
 #[derive(Debug, Clone, Serialize)]
 struct ManifestSnapshot {
@@ -73,9 +75,11 @@ enum IncomingControl {
 struct PendingOffer {
     pc: Arc<RTCPeerConnection>,
     dc: Arc<RTCDataChannel>,
+    created_at: Instant,
 }
 
 struct SeederShared {
+    api: API,
     peer_id: String,
     info_hash: String,
     hls_dir: PathBuf,
@@ -195,6 +199,7 @@ pub fn start_p2p_seeder(
     ));
 
     let shared = Arc::new(SeederShared {
+        api: APIBuilder::new().build(),
         peer_id,
         info_hash,
         hls_dir,
@@ -339,13 +344,33 @@ async fn tracker_loop(tracker_url: &'static str, shared: Arc<SeederShared>) {
     }
 }
 
-async fn create_peer_connection() -> Result<Arc<RTCPeerConnection>, String> {
-    let api = APIBuilder::new().build();
-    let pc = api
+async fn create_peer_connection(shared: &SeederShared) -> Result<Arc<RTCPeerConnection>, String> {
+    let pc = shared
+        .api
         .new_peer_connection(rtc_config())
         .await
         .map_err(|e| format!("new_peer_connection: {e}"))?;
     Ok(Arc::new(pc))
+}
+
+async fn prune_stale_offers(shared: &SeederShared) {
+    let now = Instant::now();
+    let expired: Vec<PendingOffer> = {
+        let mut map = shared.pending_offers.lock().await;
+        let stale_keys: Vec<String> = map
+            .iter()
+            .filter(|(_, v)| now.duration_since(v.created_at) >= PENDING_OFFER_TTL)
+            .map(|(k, _)| k.clone())
+            .collect();
+        stale_keys
+            .into_iter()
+            .filter_map(|k| map.remove(&k))
+            .collect()
+    };
+    for offer in expired {
+        let _ = offer.dc.close().await;
+        let _ = offer.pc.close().await;
+    }
 }
 
 async fn wait_ice_gather(pc: &Arc<RTCPeerConnection>) {
@@ -362,15 +387,15 @@ where
     S: futures_util::Sink<WsMessage> + Unpin,
     S::Error: std::fmt::Display,
 {
+    prune_stale_offers(shared).await;
+
     let mut offers_json = Vec::new();
-    let count = if shared.connected_count.load(Ordering::Relaxed) < 8 {
-        OFFER_BATCH_SIZE
-    } else {
-        1
-    };
+    let current_pending = shared.pending_offers.lock().await.len();
+    let slots = MAX_PENDING_OFFERS.saturating_sub(current_pending);
+    let count = OFFER_BATCH_SIZE.min(slots);
 
     for _ in 0..count {
-        let Ok(pc) = create_peer_connection().await else {
+        let Ok(pc) = create_peer_connection(shared).await else {
             continue;
         };
         let Ok(dc) = pc.create_data_channel("streampeer-p2p-v1", None).await else {
@@ -393,11 +418,14 @@ where
         };
 
         let offer_id = random_offer_id();
-        shared
-            .pending_offers
-            .lock()
-            .await
-            .insert(offer_id.clone(), PendingOffer { pc, dc });
+        shared.pending_offers.lock().await.insert(
+            offer_id.clone(),
+            PendingOffer {
+                pc,
+                dc,
+                created_at: Instant::now(),
+            },
+        );
 
         offers_json.push(json!({
             "offer_id": offer_id,
@@ -485,7 +513,7 @@ async fn handle_tracker_message<S>(
         let Ok(remote_desc) = RTCSessionDescription::offer(sdp.to_string()) else {
             return;
         };
-        let Ok(pc) = create_peer_connection().await else {
+        let Ok(pc) = create_peer_connection(&shared).await else {
             return;
         };
 
