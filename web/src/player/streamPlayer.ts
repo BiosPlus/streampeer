@@ -23,6 +23,13 @@ export const LIVE_MAX_LATENCY_DURATION_COUNT = Math.ceil(DEFAULT_BACK_BUFFER_SEC
 export const DEFAULT_RAM_LIMIT_MIB = 512;
 export const MIN_RAM_LIMIT_MIB = 64;
 export const MAX_RAM_LIMIT_MIB = 4096;
+/**
+ * Maximum age (in segments behind the newest observed segment) allowed to fall
+ * back to the broadcaster's HTTP origin (~30s for 2s segments). Older segments
+ * are served strictly from P2P peers so rewinding deep into a large viewer cache
+ * never hammers the host for evicted files.
+ */
+export const ORIGIN_HTTP_MAX_AGE_SEGMENTS = 15;
 const MAX_TRACKED_PIECES = Math.ceil(DEFAULT_BACK_BUFFER_SEC / 2);
 
 export type PieceStatus = "loading" | "p2p" | "http" | "error";
@@ -95,14 +102,44 @@ export interface StreamPlayerController {
   destroy: () => void;
 }
 
+export function extractSegmentSequenceFromUrl(segmentUrl: string): number | null {
+  const match = /seg_(\d+)\.(?:ts|m4s|mp4)(?:$|\?)/i.exec(segmentUrl);
+  if (!match || !match[1]) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function shouldBlockOldOriginHttpRequest(
+  segmentUrl: string,
+  latestSegmentId: number | null,
+  maxAgeSegments: number = ORIGIN_HTTP_MAX_AGE_SEGMENTS
+): boolean {
+  if (latestSegmentId === null) return false;
+  const seq = extractSegmentSequenceFromUrl(segmentUrl);
+  if (seq === null) return false;
+  return latestSegmentId - seq > maxAgeSegments;
+}
+
 export function buildCoreP2PConfig(
   swarmId: string,
-  ramLimitMiB: number = DEFAULT_RAM_LIMIT_MIB
+  ramLimitMiB: number = DEFAULT_RAM_LIMIT_MIB,
+  getLatestSegmentId?: () => number | null
 ) {
   return {
     swarmId,
     announceTrackers: [...DEFAULT_ANNOUNCE_TRACKERS],
     segmentMemoryStorageLimit: clampRamLimitMiB(ramLimitMiB),
+    httpErrorRetries: 1,
+    ...(getLatestSegmentId
+      ? {
+          httpRequestSetup: async (segmentUrl: string) => {
+            if (shouldBlockOldOriginHttpRequest(segmentUrl, getLatestSegmentId())) {
+              throw new Error("Segment exceeds origin HTTP age cutoff; P2P peers only.");
+            }
+            return undefined;
+          },
+        }
+      : {}),
   };
 }
 
@@ -204,6 +241,7 @@ export function createStreamPlayer(
   let currentDownloadBps = 0;
   let currentUploadBps = 0;
   let infoHash: string | null = null;
+  let latestSegmentId: number | null = null;
   let trackerErrors = 0;
   let peerConnectErrors = 0;
   let destroyed = false;
@@ -214,6 +252,9 @@ export function createStreamPlayer(
     bytesLength: number,
     durationSec: number
   ) => {
+    if (latestSegmentId === null || id > latestSegmentId) {
+      latestSegmentId = id;
+    }
     const existing = pieceMap.get(id);
     // Preserve loaded status if a late start/abort event arrives
     if (
@@ -335,7 +376,7 @@ export function createStreamPlayer(
   }, 1000);
 
   const p2pEngine = new HlsJsP2PEngine({
-    core: buildCoreP2PConfig(invite.keys.swarmId, ramLimitMiB),
+    core: buildCoreP2PConfig(invite.keys.swarmId, ramLimitMiB, () => latestSegmentId),
   });
 
   const choking = attachChokingToEngine(p2pEngine, callbacks.chokingPolicy, {

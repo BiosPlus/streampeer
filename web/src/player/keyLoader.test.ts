@@ -20,6 +20,7 @@ import {
   buildCoreP2PConfig,
   clampRamLimitMiB,
   computeSwarmSnapshot,
+  shouldBlockOldOriginHttpRequest,
 } from "./streamPlayer";
 
 function createMockBaseLoader() {
@@ -183,5 +184,20 @@ describe("StreamPeer local AES-128 key loader", () => {
     expect(snap.chokedPeers).toBe(1);
     expect(snap.p2pRatioPercent).toBeCloseTo(75);
     expect(snap.shareRatio).toBeCloseTo(0.5);
+  });
+
+  it("blocks direct HTTP origin requests for segments older than the age cutoff", () => {
+    expect(
+      shouldBlockOldOriginHttpRequest("https://origin.example/seg_00080.ts", 100, 15)
+    ).toBe(true);
+    expect(
+      shouldBlockOldOriginHttpRequest("https://origin.example/seg_00090.ts", 100, 15)
+    ).toBe(false);
+    expect(
+      shouldBlockOldOriginHttpRequest("https://origin.example/seg_00085.ts", 100, 15)
+    ).toBe(false);
+    expect(
+      shouldBlockOldOriginHttpRequest("https://origin.example/stream.m3u8", 100, 15)
+    ).toBe(false);
   });
 });

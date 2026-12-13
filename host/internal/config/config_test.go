@@ -64,6 +64,7 @@ func TestCLIFlagsOverrideEnv(t *testing.T) {
 		"--public-base-url=https://cli.example.com",
 		"--rate-limit-segments-per-min=12",
 		"--rate-limit-burst=4",
+		"--hls-list-size=60",
 	}
 	cfg, err := Load(args, func(k string) string { return env[k] })
 	if err != nil {
@@ -77,6 +78,9 @@ func TestCLIFlagsOverrideEnv(t *testing.T) {
 	}
 	if cfg.RateLimitSegmentsPerMin != 12 || cfg.RateLimitBurst != 4 {
 		t.Errorf("rate limits = %d/%d, want 12/4", cfg.RateLimitSegmentsPerMin, cfg.RateLimitBurst)
+	}
+	if cfg.HLSListSize != 60 {
+		t.Errorf("HLSListSize = %d, want 60", cfg.HLSListSize)
 	}
 }
 

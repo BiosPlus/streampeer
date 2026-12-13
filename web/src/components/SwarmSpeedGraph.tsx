@@ -25,10 +25,10 @@ const PIECE_BAR_CLASSES: Record<PieceStatus, string> = {
 };
 
 const PIECE_LABELS: Record<PieceStatus, string> = {
-  p2p: "P2P",
-  http: "HTTP",
+  p2p: "From Peers (P2P)",
+  http: "Direct from Host (HTTP)",
   loading: "Downloading",
-  error: "Error",
+  error: "Failed",
 };
 
 interface SwarmSpeedGraphProps {
@@ -145,8 +145,8 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
       {/* Single-line Horizontal Piece Availability Bar (qBittorrent Progress style) */}
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            <span className="font-medium text-foreground">Piece Availability</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-foreground">Piece Source</span>
             <span className="font-mono text-[11px] text-muted-foreground">
               {firstId !== undefined && lastId !== undefined
                 ? `seq #${firstId} → #${lastId} (${totalLoadedPieces} cached)`
@@ -156,21 +156,24 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-xs bg-emerald-500" />
-              P2P ({p2pCount})
+              From Peers (P2P: {p2pCount})
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-xs bg-amber-400" />
-              HTTP ({httpCount})
+              Direct from Host (HTTP: {httpCount})
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-xs bg-sky-400" />
-              Loading
+              Downloading
             </span>
             <Badge variant="outline" className="font-mono text-[10px] tabular-nums">
               Buffer: -{formatDurationSec(stats.pieceHistorySec)}
             </Badge>
           </div>
         </div>
+        <p className="text-[11px] text-muted-foreground">
+          Each slice is a 2s encrypted video chunk colored by where your browser fetched it (older chunks beyond ~30s pull from peers only).
+        </p>
 
         {/* Strictly single horizontal line, never wraps, with live playhead marker */}
         <div className="flex items-center gap-2.5">

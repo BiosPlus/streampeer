@@ -33,6 +33,13 @@ const SCRUBBER_PIECE_COLORS: Record<PieceStatus, string> = {
   error: "bg-rose-500/85",
 };
 
+const SCRUBBER_SOURCE_LABELS: Record<PieceStatus, string> = {
+  p2p: "From Peers (P2P)",
+  http: "Direct from Host (HTTP)",
+  loading: "Downloading",
+  error: "Failed",
+};
+
 interface VideoPlayerProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   stats: SwarmStatsSnapshot;
@@ -293,10 +300,21 @@ export function VideoPlayer({ videoRef, stats, overlay }: VideoPlayerProps) {
         >
           {hoverSecAgo !== null && seekSpanSec > 0 && (
             <div
-              style={{ left: `${Math.min(94, Math.max(6, hoverPercent))}%` }}
-              className="pointer-events-none absolute -top-6 -translate-x-1/2 rounded bg-zinc-900/95 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 shadow ring-1 ring-border"
+              style={{ left: `${Math.min(88, Math.max(12, hoverPercent))}%` }}
+              className="pointer-events-none absolute -top-7 -translate-x-1/2 whitespace-nowrap rounded bg-zinc-900/95 px-2 py-0.5 font-mono text-[10px] text-zinc-100 shadow ring-1 ring-border"
             >
-              {hoverSecAgo <= 1 ? "Live" : `-${formatDurationSec(hoverSecAgo)}`}
+              {(() => {
+                const timeLabel = hoverSecAgo <= 1 ? "Live" : `-${formatDurationSec(hoverSecAgo)}`;
+                if (stats.pieces.length === 0) return timeLabel;
+                const idx = Math.min(
+                  stats.pieces.length - 1,
+                  Math.max(0, Math.floor((hoverPercent / 100) * stats.pieces.length))
+                );
+                const hovered = stats.pieces[idx];
+                return hovered
+                  ? `${timeLabel} • ${SCRUBBER_SOURCE_LABELS[hovered.status]}`
+                  : timeLabel;
+              })()}
             </div>
           )}
 

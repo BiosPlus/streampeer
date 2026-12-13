@@ -56,6 +56,7 @@ services:
       - ZROK_ENABLE_TOKEN=${ZROK_ENABLE_TOKEN:-}
       - RATE_LIMIT_SEGMENTS_PER_MIN=${RATE_LIMIT_SEGMENTS_PER_MIN:-35}
       - RATE_LIMIT_BURST=${RATE_LIMIT_BURST:-6}
+      - HLS_LIST_SIZE=${HLS_LIST_SIZE:-10}
     read_only: true
     tmpfs:
       - /dev/shm/streampeer:size=256m,mode=0700

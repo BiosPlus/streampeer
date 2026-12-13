@@ -53,6 +53,7 @@ func run(args []string) error {
 		RTMPListen:  cfg.RTMPListen,
 		HLSDir:      session.Dir,
 		KeyInfoPath: session.KeyInfoPath,
+		ListSize:    cfg.HLSListSize,
 		Stderr:      os.Stderr,
 	})
 	if err != nil {
@@ -115,7 +116,7 @@ func printStartupBanner(cfg config.Config, fragment string) {
 	fmt.Println("============================================================")
 	fmt.Printf("  OBS RTMP Ingest : rtmp://%s/live\n", cfg.RTMPListen)
 	fmt.Printf("  HTTP Origin     : http://%s\n", cfg.HTTPListen)
-	fmt.Printf("  RAM-Disk HLS    : %s\n", cfg.HLSDir)
+	fmt.Printf("  RAM-Disk HLS    : %s (%d × 2s segments = %ds window)\n", cfg.HLSDir, cfg.HLSListSize, cfg.HLSListSize*2)
 	fmt.Printf("  Rate Limit      : %d seg/min (burst %d) per IP\n", cfg.RateLimitSegmentsPerMin, cfg.RateLimitBurst)
 	if cfg.PasswordWasGenerated {
 		fmt.Printf("  Passphrase      : %s  (auto-generated)\n", cfg.StreamPassword)
