@@ -1,6 +1,10 @@
 import "./style.css";
 import { type DecryptedInvite, decryptInvite } from "./crypto";
 import {
+  type NatDiagnosticsMonitor,
+  createNatDiagnosticsMonitor,
+} from "./p2p/diagnostics";
+import {
   type StreamPlayerController,
   createStreamPlayer,
 } from "./player/streamPlayer";
@@ -10,10 +14,16 @@ import { type UnlockViewController, createUnlockView } from "./ui/unlockView";
 
 let activeInvite: DecryptedInvite | null = null;
 let activePlayer: StreamPlayerController | null = null;
+let activeNatMonitor: NatDiagnosticsMonitor | null = null;
 let view: UnlockViewController | null = null;
 let swarmHud: SwarmHudController | null = null;
 
 function wipeActiveSession(): void {
+  if (activeNatMonitor) {
+    activeNatMonitor.destroy();
+    activeNatMonitor = null;
+  }
+
   if (activePlayer) {
     activePlayer.destroy();
     activePlayer = null;
@@ -54,11 +64,21 @@ function onSessionUnlocked(invite: DecryptedInvite): void {
     },
     onStatsUpdate: (stats) => {
       swarmHud?.update(stats);
+      activeNatMonitor?.update(stats);
     },
     onFatalError: (message) => {
       view?.setPlayerStatus(message);
     },
   });
+
+  const player = activePlayer;
+  activeNatMonitor = createNatDiagnosticsMonitor(
+    () => player.getStats(),
+    (warning) => {
+      swarmHud?.setNatWarning(warning);
+    }
+  );
+  activeNatMonitor.update(player.getStats());
 }
 
 function syncFromLocationHash(): void {
