@@ -38,6 +38,9 @@ import type {
   SessionInfo,
   SourceMode,
   TabId,
+  YtdlpBitrate,
+  YtdlpPipeMode,
+  YtdlpQuality,
 } from "@/types";
 import {
   formatTimeNow,
@@ -163,6 +166,11 @@ export function App() {
   const [rtmpPassword, setRtmpPassword] = useState("");
   const [ytdlpUrl, setYtdlpUrl] = useState("");
   const [ytdlpStartTime, setYtdlpStartTime] = useState("");
+  const [ytdlpQuality, setYtdlpQuality] = useState<YtdlpQuality>("720p");
+  const [ytdlpCustomFormat, setYtdlpCustomFormat] = useState("");
+  const [ytdlpPipeMode, setYtdlpPipeMode] = useState<YtdlpPipeMode>("dual-pipe");
+  const [ytdlpBitrate, setYtdlpBitrate] = useState<YtdlpBitrate>("2000k");
+  const [ytdlpExtraArgs, setYtdlpExtraArgs] = useState("");
   const [hlsSegmentTime, setHlsSegmentTime] = useState(10);
   const [hlsListSize, setHlsListSize] = useState(12);
   const [rateLimitPerMin, setRateLimitPerMin] = useState(120);
@@ -560,6 +568,17 @@ export function App() {
         sourceMode === "ytdlp" && ytdlpStartTime.trim()
           ? ytdlpStartTime.trim()
           : undefined,
+      ytdlpQuality: sourceMode === "ytdlp" ? ytdlpQuality : undefined,
+      ytdlpCustomFormat:
+        sourceMode === "ytdlp" && ytdlpQuality === "custom" && ytdlpCustomFormat.trim()
+          ? ytdlpCustomFormat.trim()
+          : undefined,
+      ytdlpPipeMode: sourceMode === "ytdlp" ? ytdlpPipeMode : undefined,
+      ytdlpBitrate: sourceMode === "ytdlp" ? ytdlpBitrate : undefined,
+      ytdlpExtraArgs:
+        sourceMode === "ytdlp" && ytdlpExtraArgs.trim()
+          ? ytdlpExtraArgs.trim()
+          : undefined,
       hlsSegmentTime,
       hlsListSize,
       rateLimitPerMin,
@@ -611,6 +630,11 @@ export function App() {
     sourceMode,
     startScreencastPipe,
     viewerBaseUrl,
+    ytdlpBitrate,
+    ytdlpCustomFormat,
+    ytdlpExtraArgs,
+    ytdlpPipeMode,
+    ytdlpQuality,
     ytdlpStartTime,
     ytdlpUrl,
   ]);
@@ -1042,6 +1066,16 @@ export function App() {
               onYtdlpUrlChange={setYtdlpUrl}
               ytdlpStartTime={ytdlpStartTime}
               onYtdlpStartTimeChange={setYtdlpStartTime}
+              ytdlpQuality={ytdlpQuality}
+              onYtdlpQualityChange={setYtdlpQuality}
+              ytdlpCustomFormat={ytdlpCustomFormat}
+              onYtdlpCustomFormatChange={setYtdlpCustomFormat}
+              ytdlpPipeMode={ytdlpPipeMode}
+              onYtdlpPipeModeChange={setYtdlpPipeMode}
+              ytdlpBitrate={ytdlpBitrate}
+              onYtdlpBitrateChange={setYtdlpBitrate}
+              ytdlpExtraArgs={ytdlpExtraArgs}
+              onYtdlpExtraArgsChange={setYtdlpExtraArgs}
               session={session}
               screencastStream={screencastStream}
               screencastStatus={screencastStatus}

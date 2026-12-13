@@ -2,6 +2,12 @@ export type SourceMode = "screencast" | "rtmp" | "ytdlp";
 
 export type EgressMode = "quicktunnel" | "custom";
 
+export type YtdlpQuality = "360p" | "480p" | "720p" | "1080p" | "1440p" | "best" | "custom";
+
+export type YtdlpPipeMode = "dual-pipe" | "single-pipe" | "direct-url";
+
+export type YtdlpBitrate = "copy" | "1000k" | "2000k" | "3500k" | "5000k" | "8000k";
+
 export type LogSource = "host" | "cloudflared" | "ffmpeg" | "yt-dlp" | "screencast";
 
 export type LogLevel = "info" | "warn" | "error";
@@ -25,6 +31,11 @@ export interface BroadcastStartConfig {
   rtmpPassword?: string;
   ytdlpUrl?: string;
   ytdlpStartTime?: string;
+  ytdlpQuality?: YtdlpQuality;
+  ytdlpCustomFormat?: string;
+  ytdlpPipeMode?: YtdlpPipeMode;
+  ytdlpBitrate?: YtdlpBitrate;
+  ytdlpExtraArgs?: string;
   hlsSegmentTime: number;
   hlsListSize: number;
   rateLimitPerMin: number;

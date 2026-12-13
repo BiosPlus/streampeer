@@ -18,6 +18,7 @@ use crate::{
     pipeline::{
         binary_exists, cleanup_hls_dir, default_ram_disk_dir, prepare_hls_dir, spawn_rtmp_ffmpeg,
         spawn_screencast_ffmpeg, spawn_ytdlp_pipeline, start_cloudflared_tunnel, LogEvent,
+        YtdlpOptions,
     },
 };
 
@@ -44,6 +45,16 @@ pub struct BroadcastStartConfig {
     pub rtmp_password: Option<String>,
     pub ytdlp_url: Option<String>,
     pub ytdlp_start_time: Option<String>,
+    #[serde(default)]
+    pub ytdlp_quality: Option<String>,
+    #[serde(default)]
+    pub ytdlp_custom_format: Option<String>,
+    #[serde(default)]
+    pub ytdlp_pipe_mode: Option<String>,
+    #[serde(default)]
+    pub ytdlp_bitrate: Option<String>,
+    #[serde(default)]
+    pub ytdlp_extra_args: Option<String>,
     pub hls_segment_time: u32,
     pub hls_list_size: u32,
     pub rate_limit_per_min: u32,
@@ -123,7 +134,7 @@ struct ActiveSession {
     origin: Option<RunningOrigin>,
     metrics: Arc<OriginMetrics>,
     tunnel_child: Option<ManagedChild>,
-    ytdlp_child: Option<ManagedChild>,
+    ytdlp_children: Vec<ManagedChild>,
     ffmpeg_child: Option<ManagedChild>,
     stats_task: JoinHandle<()>,
     log_task: JoinHandle<()>,
@@ -132,7 +143,7 @@ struct ActiveSession {
 impl ActiveSession {
     async fn stop(mut self) {
         self.stats_task.abort();
-        if let Some(yt) = self.ytdlp_child.take() {
+        for yt in self.ytdlp_children.drain(..) {
             yt.stop().await;
         }
         if let Some(ff) = self.ffmpeg_child.take() {
@@ -283,7 +294,7 @@ async fn start_broadcast(
     let seg_time = config.hls_segment_time.max(2);
     let list_size = config.hls_list_size.max(4);
 
-    let (ytdlp_child, ffmpeg_child) = match config.source_mode.as_str() {
+    let (ytdlp_children, ffmpeg_child) = match config.source_mode.as_str() {
         "screencast" => {
             let (child, tx) = spawn_screencast_ffmpeg(
                 &hls_dir,
@@ -298,7 +309,10 @@ async fn start_broadcast(
                 "info",
                 "Screencast WebSocket pipe ready — select a screen/window to begin streaming.",
             ));
-            (None, Some(ManagedChild::spawn(child, "ffmpeg", log_tx.clone())))
+            (
+                Vec::new(),
+                Some(ManagedChild::spawn(child, "ffmpeg", log_tx.clone())),
+            )
         }
         "ytdlp" => {
             let url = config
@@ -307,22 +321,47 @@ async fn start_broadcast(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "yt-dlp URL is required in yt-dlp mode.".to_string())?;
-            let (yt_child, ff_child) = spawn_ytdlp_pipeline(
-                url,
-                config.ytdlp_start_time.as_deref(),
+            let yt_opts = YtdlpOptions {
+                url: url.to_string(),
+                start_time: config.ytdlp_start_time.clone(),
+                quality: config
+                    .ytdlp_quality
+                    .clone()
+                    .unwrap_or_else(|| "720p".to_string()),
+                custom_format: config.ytdlp_custom_format.clone(),
+                pipe_mode: config
+                    .ytdlp_pipe_mode
+                    .clone()
+                    .unwrap_or_else(|| "dual-pipe".to_string()),
+                bitrate: config
+                    .ytdlp_bitrate
+                    .clone()
+                    .unwrap_or_else(|| "2000k".to_string()),
+                extra_args: config.ytdlp_extra_args.clone(),
+            };
+            let (yt_children, ff_child) = spawn_ytdlp_pipeline(
+                &yt_opts,
                 &hls_dir,
                 &keyinfo_path,
                 seg_time,
                 list_size,
                 log_tx.clone(),
-            )?;
+            )
+            .await?;
             let _ = log_tx.send(LogEvent::now(
                 "ffmpeg",
                 "info",
-                "Piping yt-dlp media into encrypted RAM-disk HLS.",
+                format!(
+                    "Piping yt-dlp ({}, {}, {}) into encrypted RAM-disk HLS.",
+                    yt_opts.pipe_mode, yt_opts.quality, yt_opts.bitrate
+                ),
             ));
+            let managed_yt = yt_children
+                .into_iter()
+                .map(|c| ManagedChild::spawn(c, "yt-dlp", log_tx.clone()))
+                .collect();
             (
-                Some(ManagedChild::spawn(yt_child, "yt-dlp", log_tx.clone())),
+                managed_yt,
                 Some(ManagedChild::spawn(ff_child, "ffmpeg", log_tx.clone())),
             )
         }
@@ -340,7 +379,10 @@ async fn start_broadcast(
                 "info",
                 format!("Listening for OBS / FFmpeg RTMP push on {rtmp_ingest_url}"),
             ));
-            (None, Some(ManagedChild::spawn(child, "ffmpeg", log_tx.clone())))
+            (
+                Vec::new(),
+                Some(ManagedChild::spawn(child, "ffmpeg", log_tx.clone())),
+            )
         }
     };
 
@@ -385,7 +427,7 @@ async fn start_broadcast(
         origin: Some(origin),
         metrics,
         tunnel_child,
-        ytdlp_child,
+        ytdlp_children,
         ffmpeg_child,
         stats_task,
         log_task,

@@ -23,6 +23,9 @@ import type {
   ScreencastStatus,
   SessionInfo,
   SourceMode,
+  YtdlpBitrate,
+  YtdlpPipeMode,
+  YtdlpQuality,
 } from "@/types";
 import {
   buildFfmpegPipeCommand,
@@ -56,6 +59,16 @@ interface BroadcastSourceTabProps {
   onYtdlpUrlChange: (url: string) => void;
   ytdlpStartTime: string;
   onYtdlpStartTimeChange: (ts: string) => void;
+  ytdlpQuality: YtdlpQuality;
+  onYtdlpQualityChange: (q: YtdlpQuality) => void;
+  ytdlpCustomFormat: string;
+  onYtdlpCustomFormatChange: (fmt: string) => void;
+  ytdlpPipeMode: YtdlpPipeMode;
+  onYtdlpPipeModeChange: (mode: YtdlpPipeMode) => void;
+  ytdlpBitrate: YtdlpBitrate;
+  onYtdlpBitrateChange: (bitrate: YtdlpBitrate) => void;
+  ytdlpExtraArgs: string;
+  onYtdlpExtraArgsChange: (args: string) => void;
   session: SessionInfo | null;
   screencastStream: MediaStream | null;
   screencastStatus: ScreencastStatus;
@@ -115,6 +128,16 @@ export function BroadcastSourceTab({
   onYtdlpUrlChange,
   ytdlpStartTime,
   onYtdlpStartTimeChange,
+  ytdlpQuality,
+  onYtdlpQualityChange,
+  ytdlpCustomFormat,
+  onYtdlpCustomFormatChange,
+  ytdlpPipeMode,
+  onYtdlpPipeModeChange,
+  ytdlpBitrate,
+  onYtdlpBitrateChange,
+  ytdlpExtraArgs,
+  onYtdlpExtraArgsChange,
   session,
   screencastStream,
   screencastStatus,
@@ -824,6 +847,130 @@ export function BroadcastSourceTab({
                   />
                 </div>
               </div>
+
+              {/* Quality, Pipe Mode & Output Bitrate */}
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="ytdlp-quality"
+                    className="mb-1.5 block text-xs font-medium text-zinc-300"
+                  >
+                    Max Resolution / Format
+                  </label>
+                  <select
+                    id="ytdlp-quality"
+                    value={ytdlpQuality}
+                    onChange={(e) =>
+                      onYtdlpQualityChange(e.target.value as YtdlpQuality)
+                    }
+                    disabled={isRunning || isBusy}
+                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-2.5 text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <option value="360p">360p (Low bandwidth)</option>
+                    <option value="480p">480p (SD)</option>
+                    <option value="720p">720p (HD · Recommended)</option>
+                    <option value="1080p">1080p (Full HD)</option>
+                    <option value="1440p">1440p (2K)</option>
+                    <option value="best">Best Available</option>
+                    <option value="custom">Custom -f selector…</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="ytdlp-pipe-mode"
+                    className="mb-1.5 block text-xs font-medium text-zinc-300"
+                  >
+                    Piping Method
+                  </label>
+                  <select
+                    id="ytdlp-pipe-mode"
+                    value={ytdlpPipeMode}
+                    onChange={(e) =>
+                      onYtdlpPipeModeChange(e.target.value as YtdlpPipeMode)
+                    }
+                    disabled={isRunning || isBusy}
+                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-2.5 text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <option value="dual-pipe">Dual-Pipe HD (bv* + ba, zero 403)</option>
+                    <option value="single-pipe">Single-Pipe Fast (b via stdin)</option>
+                    <option value="direct-url">Direct URL (yt-dlp -g)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="ytdlp-bitrate"
+                    className="mb-1.5 block text-xs font-medium text-zinc-300"
+                  >
+                    FFmpeg Video Bitrate
+                  </label>
+                  <select
+                    id="ytdlp-bitrate"
+                    value={ytdlpBitrate}
+                    onChange={(e) =>
+                      onYtdlpBitrateChange(e.target.value as YtdlpBitrate)
+                    }
+                    disabled={isRunning || isBusy}
+                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-2.5 text-xs text-zinc-100 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <option value="1000k">1 Mbps (Light)</option>
+                    <option value="2000k">2 Mbps (Balanced · Default)</option>
+                    <option value="3500k">3.5 Mbps (Crisp 720p/1080p)</option>
+                    <option value="5000k">5 Mbps (High 1080p)</option>
+                    <option value="8000k">8 Mbps (Ultra / 1440p)</option>
+                    <option value="copy">Stream Copy (-c copy, zero CPU)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-12">
+                {ytdlpQuality === "custom" && (
+                  <div className="sm:col-span-5">
+                    <label
+                      htmlFor="ytdlp-custom-fmt"
+                      className="mb-1.5 block text-xs font-medium text-zinc-300"
+                    >
+                      Custom yt-dlp Format (<code className="font-mono">-f</code>)
+                    </label>
+                    <input
+                      id="ytdlp-custom-fmt"
+                      type="text"
+                      value={ytdlpCustomFormat}
+                      onChange={(e) => onYtdlpCustomFormatChange(e.target.value)}
+                      disabled={isRunning || isBusy}
+                      placeholder="bv*[height<=1080][ext=webm]/b"
+                      className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                    />
+                  </div>
+                )}
+
+                <div className={ytdlpQuality === "custom" ? "sm:col-span-7" : "sm:col-span-12"}>
+                  <label
+                    htmlFor="ytdlp-extra-args"
+                    className="mb-1.5 block text-xs font-medium text-zinc-300"
+                  >
+                    Extra yt-dlp Flags (optional)
+                  </label>
+                  <input
+                    id="ytdlp-extra-args"
+                    type="text"
+                    value={ytdlpExtraArgs}
+                    onChange={(e) => onYtdlpExtraArgsChange(e.target.value)}
+                    disabled={isRunning || isBusy}
+                    placeholder="--cookies-from-browser firefox --live-from-start"
+                    className="h-9 w-full rounded-lg border border-input bg-zinc-950/80 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                  />
+                </div>
+              </div>
+
+              <p className="text-[11px] text-muted-foreground">
+                {ytdlpPipeMode === "dual-pipe"
+                  ? "Dual-Pipe HD runs separate video + audio yt-dlp pipes over localhost TCP sockets into FFmpeg — unlocks true 720p/1080p/1440p on YouTube with zero 403s and zero disk writes."
+                  : ytdlpPipeMode === "single-pipe"
+                    ? "Single-Pipe Fast streams a single pre-muxed format via stdin — fastest startup for Twitch, live streams, and direct hosts (YouTube pre-muxed streams cap at 360p)."
+                    : "Direct URL resolves the media link with yt-dlp -g and hands it to FFmpeg — best for direct MP4/HLS servers that don't enforce session-bound 403s."}
+              </p>
             </div>
           )}
         </div>
