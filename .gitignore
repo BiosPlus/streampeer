@@ -1,0 +1,15 @@
+# Dependencies & build outputs
+node_modules/
+web/dist/
+host/bin/
+coverage/
+
+# Environment & secrets
+host/.env
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+
+# RAM-disk media directory (if ever referenced locally)
+/dev/shm/streampeer
