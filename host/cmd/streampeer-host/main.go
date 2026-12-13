@@ -6,12 +6,14 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/BiosPlus/streampeer/host/internal/config"
 	spcrypto "github.com/BiosPlus/streampeer/host/internal/crypto"
 	"github.com/BiosPlus/streampeer/host/internal/hls"
 	"github.com/BiosPlus/streampeer/host/internal/rtmp"
+	"github.com/BiosPlus/streampeer/host/internal/server"
 )
 
 func main() {
@@ -46,11 +48,6 @@ func run(args []string) error {
 		}
 	}()
 
-	printStartupBanner(cfg, fragment)
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	remuxer, err := rtmp.NewRemuxer(rtmp.Options{
 		FFmpegBin:   cfg.FFmpegBin,
 		RTMPListen:  cfg.RTMPListen,
@@ -62,17 +59,53 @@ func run(args []string) error {
 		return err
 	}
 
-	errCh := make(chan error, 1)
+	originSrv, err := server.New(server.Options{
+		ListenAddr:              cfg.HTTPListen,
+		HLSDir:                  session.Dir,
+		RateLimitSegmentsPerMin: cfg.RateLimitSegmentsPerMin,
+		RateLimitBurst:          cfg.RateLimitBurst,
+	})
+	if err != nil {
+		return err
+	}
+
+	printStartupBanner(cfg, fragment)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
+
+	wg.Add(2)
 	go func() {
-		errCh <- remuxer.Run(ctx)
+		defer wg.Done()
+		if err := originSrv.Run(runCtx); err != nil {
+			errCh <- fmt.Errorf("http origin: %w", err)
+			cancel()
+		}
 	}()
 
+	go func() {
+		defer wg.Done()
+		if err := remuxer.Run(runCtx); err != nil {
+			errCh <- fmt.Errorf("rtmp remuxer: %w", err)
+			cancel()
+		}
+	}()
+
+	<-runCtx.Done()
+	log.Println("shutdown signal received; stopping services and wiping RAM-disk HLS directory...")
+	wg.Wait()
+
 	select {
-	case <-ctx.Done():
-		log.Println("shutdown signal received; stopping remuxer and wiping RAM-disk HLS directory...")
-		return <-errCh
 	case err := <-errCh:
 		return err
+	default:
+		return nil
 	}
 }
 
@@ -83,6 +116,7 @@ func printStartupBanner(cfg config.Config, fragment string) {
 	fmt.Printf("  OBS RTMP Ingest : rtmp://%s/live\n", cfg.RTMPListen)
 	fmt.Printf("  HTTP Origin     : http://%s\n", cfg.HTTPListen)
 	fmt.Printf("  RAM-Disk HLS    : %s\n", cfg.HLSDir)
+	fmt.Printf("  Rate Limit      : %d seg/min (burst %d) per IP\n", cfg.RateLimitSegmentsPerMin, cfg.RateLimitBurst)
 	if cfg.PasswordWasGenerated {
 		fmt.Printf("  Passphrase      : %s  (auto-generated)\n", cfg.StreamPassword)
 	} else {
