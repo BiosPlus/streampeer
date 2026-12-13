@@ -17,6 +17,12 @@ export const DEFAULT_ANNOUNCE_TRACKERS: readonly string[] = [
 export const LIVE_SYNC_DURATION_COUNT = 4;
 export const LIVE_MAX_LATENCY_DURATION_COUNT = 8;
 
+export interface SwarmLogEntry {
+  time: string;
+  level: "info" | "warn" | "error";
+  message: string;
+}
+
 export interface SwarmStatsSnapshot {
   connectedPeers: number;
   chokedPeers: number;
@@ -26,6 +32,10 @@ export interface SwarmStatsSnapshot {
   p2pRatioPercent: number;
   shareRatio: number;
   startedAtMs: number;
+  infoHash: string | null;
+  trackerErrors: number;
+  peerConnectErrors: number;
+  recentEvents: readonly SwarmLogEntry[];
 }
 
 export interface StreamPlayerCallbacks {
@@ -57,7 +67,13 @@ export function computeSwarmSnapshot(
   bytesDownloadedP2P: number,
   bytesDownloadedHttp: number,
   bytesUploaded: number,
-  startedAtMs: number
+  startedAtMs: number,
+  diagnostics?: {
+    infoHash?: string | null;
+    trackerErrors?: number;
+    peerConnectErrors?: number;
+    recentEvents?: readonly SwarmLogEntry[];
+  }
 ): SwarmStatsSnapshot {
   const totalDownloaded = bytesDownloadedP2P + bytesDownloadedHttp;
   const p2pRatioPercent =
@@ -74,7 +90,28 @@ export function computeSwarmSnapshot(
     p2pRatioPercent,
     shareRatio,
     startedAtMs,
+    infoHash: diagnostics?.infoHash ?? null,
+    trackerErrors: diagnostics?.trackerErrors ?? 0,
+    peerConnectErrors: diagnostics?.peerConnectErrors ?? 0,
+    recentEvents: diagnostics?.recentEvents ?? [],
   };
+}
+
+function formatTrackerHost(trackerUrl: string): string {
+  try {
+    return new URL(trackerUrl).host;
+  } catch {
+    return "tracker";
+  }
+}
+
+function shortPeer(peerId: string): string {
+  return peerId.length > 6 ? `…${peerId.slice(-6)}` : peerId;
+}
+
+function formatLogTime(): string {
+  const d = new Date();
+  return d.toTimeString().slice(0, 8);
 }
 
 export function createStreamPlayer(
@@ -90,11 +127,22 @@ export function createStreamPlayer(
 
   const startedAtMs = Date.now();
   const connectedPeerIds = new Set<string>();
+  const recentEvents: SwarmLogEntry[] = [];
   let chokedPeers = 0;
   let bytesDownloadedP2P = 0;
   let bytesDownloadedHttp = 0;
   let bytesUploaded = 0;
+  let infoHash: string | null = null;
+  let trackerErrors = 0;
+  let peerConnectErrors = 0;
   let destroyed = false;
+
+  const pushEvent = (level: SwarmLogEntry["level"], message: string) => {
+    recentEvents.push({ time: formatLogTime(), level, message });
+    if (recentEvents.length > 15) {
+      recentEvents.shift();
+    }
+  };
 
   const getStats = (): SwarmStatsSnapshot =>
     computeSwarmSnapshot(
@@ -103,7 +151,13 @@ export function createStreamPlayer(
       bytesDownloadedP2P,
       bytesDownloadedHttp,
       bytesUploaded,
-      startedAtMs
+      startedAtMs,
+      {
+        infoHash,
+        trackerErrors,
+        peerConnectErrors,
+        recentEvents: [...recentEvents],
+      }
     );
 
   const emitStats = () => {
@@ -123,13 +177,61 @@ export function createStreamPlayer(
     },
   });
 
-  p2pEngine.addEventListener("onPeerConnect", ({ peerId }) => {
+  p2pEngine.addEventListener("onStreamAdded", ({ stream }) => {
+    infoHash = stream.infoHash.slice(0, 8);
+    pushEvent("info", `Announced swarm ${infoHash}… (${stream.streamId})`);
+    emitStats();
+  });
+
+  p2pEngine.addEventListener("onStreamRegistrationError", () => {
+    pushEvent("error", "Stream registration failed (P2P inactive)");
+    emitStats();
+  });
+
+  p2pEngine.addEventListener("onSegmentRegistryMiss", () => {
+    pushEvent("warn", "Segment registry miss — loaded via HTTP");
+    emitStats();
+  });
+
+  p2pEngine.addEventListener("onPeerConnect", ({ peerId, trackerUrl }) => {
     connectedPeerIds.add(peerId);
+    pushEvent("info", `Peer ${shortPeer(peerId)} connected via ${formatTrackerHost(trackerUrl)}`);
     emitStats();
   });
 
   p2pEngine.addEventListener("onPeerClose", ({ peerId }) => {
     connectedPeerIds.delete(peerId);
+    pushEvent("info", `Peer ${shortPeer(peerId)} disconnected`);
+    emitStats();
+  });
+
+  p2pEngine.addEventListener("onPeerConnectError", ({ peerId, trackerUrl, error }) => {
+    peerConnectErrors += 1;
+    pushEvent(
+      "warn",
+      `Peer ${shortPeer(peerId)} ICE/WebRTC failed (${error.type}) via ${formatTrackerHost(trackerUrl)}`
+    );
+    emitStats();
+  });
+
+  p2pEngine.addEventListener("onPeerError", ({ peerId, error }) => {
+    pushEvent("warn", `Peer ${shortPeer(peerId)} error: ${error.type}`);
+    emitStats();
+  });
+
+  p2pEngine.addEventListener("onPeerWarning", ({ peerId, warning }) => {
+    pushEvent("warn", `Peer ${shortPeer(peerId)} warning: ${warning.type}`);
+    emitStats();
+  });
+
+  p2pEngine.addEventListener("onTrackerError", ({ trackerUrl, error }) => {
+    trackerErrors += 1;
+    pushEvent("error", `Tracker ${formatTrackerHost(trackerUrl)}: ${error.type}`);
+    emitStats();
+  });
+
+  p2pEngine.addEventListener("onTrackerWarning", ({ trackerUrl, warning }) => {
+    pushEvent("warn", `Tracker ${formatTrackerHost(trackerUrl)}: ${warning.type}`);
     emitStats();
   });
 

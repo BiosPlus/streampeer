@@ -19,6 +19,10 @@ function makeStats(
     p2pRatioPercent: 0,
     shareRatio: 0,
     startedAtMs: 1_000_000,
+    infoHash: null,
+    trackerErrors: 0,
+    peerConnectErrors: 0,
+    recentEvents: [],
     ...overrides,
   };
 }

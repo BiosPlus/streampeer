@@ -95,6 +95,10 @@ function createEmptyStats(nowMs: number = Date.now()): SwarmStatsSnapshot {
     p2pRatioPercent: 0,
     shareRatio: 0,
     startedAtMs: nowMs,
+    infoHash: null,
+    trackerErrors: 0,
+    peerConnectErrors: 0,
+    recentEvents: [],
   };
 }
 
@@ -199,7 +203,27 @@ export function createSwarmHud(container: HTMLElement): SwarmHudController {
         <dt class="text-zinc-400">Share Ratio</dt>
         <dd data-hud-share-ratio class="font-semibold tabular-nums text-emerald-300">0.00x</dd>
       </div>
+      <div class="flex items-center justify-between gap-2">
+        <dt class="text-zinc-400">Swarm Hash</dt>
+        <dd data-hud-info-hash class="font-mono text-[11px] text-zinc-300">waiting…</dd>
+      </div>
+      <div data-hud-error-row hidden class="flex items-center justify-between gap-2">
+        <dt class="text-zinc-400">ICE / Tracker Fails</dt>
+        <dd data-hud-error-counts class="font-medium tabular-nums text-amber-300">0 / 0</dd>
+      </div>
     </dl>
+
+    <details class="mt-2.5 border-t border-zinc-800/80 pt-2">
+      <summary class="cursor-pointer select-none text-[11px] font-medium text-zinc-300 hover:text-zinc-100">
+        Live Swarm Log (<span data-hud-log-count>0</span>)
+      </summary>
+      <ul
+        data-hud-event-log
+        class="mt-1.5 max-h-32 space-y-1 overflow-y-auto rounded-lg border border-zinc-800/80 bg-zinc-900/70 p-2 font-mono text-[10px] leading-snug text-zinc-300"
+      >
+        <li class="text-zinc-500">Waiting for swarm events…</li>
+      </ul>
+    </details>
 
     <div
       data-hud-warning-banner
@@ -225,6 +249,11 @@ export function createSwarmHud(container: HTMLElement): SwarmHudController {
   const dlHttpEl = queryRequired<HTMLSpanElement>(card, "[data-hud-dl-http]");
   const ulBytesEl = queryRequired<HTMLElement>(card, "[data-hud-ul-bytes]");
   const shareRatioEl = queryRequired<HTMLElement>(card, "[data-hud-share-ratio]");
+  const infoHashEl = queryRequired<HTMLElement>(card, "[data-hud-info-hash]");
+  const errorRowEl = queryRequired<HTMLDivElement>(card, "[data-hud-error-row]");
+  const errorCountsEl = queryRequired<HTMLElement>(card, "[data-hud-error-counts]");
+  const logCountEl = queryRequired<HTMLSpanElement>(card, "[data-hud-log-count]");
+  const eventLogEl = queryRequired<HTMLUListElement>(card, "[data-hud-event-log]");
   const warningBannerEl = queryRequired<HTMLDivElement>(card, "[data-hud-warning-banner]");
 
   let currentStats: SwarmStatsSnapshot = createEmptyStats();
@@ -262,6 +291,33 @@ export function createSwarmHud(container: HTMLElement): SwarmHudController {
     dlHttpEl.textContent = formatBytes(currentStats.bytesDownloadedHttp);
     ulBytesEl.textContent = formatBytes(currentStats.bytesUploaded);
     shareRatioEl.textContent = formatShareRatio(currentStats.shareRatio);
+    infoHashEl.textContent = currentStats.infoHash ? `${currentStats.infoHash}…` : "waiting…";
+
+    const hasErrors =
+      currentStats.peerConnectErrors > 0 || currentStats.trackerErrors > 0;
+    errorRowEl.hidden = !hasErrors;
+    if (hasErrors) {
+      errorCountsEl.textContent = `${currentStats.peerConnectErrors} / ${currentStats.trackerErrors}`;
+    }
+
+    logCountEl.textContent = String(currentStats.recentEvents.length);
+    if (currentStats.recentEvents.length === 0) {
+      eventLogEl.innerHTML = `<li class="text-zinc-500">Waiting for swarm events…</li>`;
+    } else {
+      const items = [...currentStats.recentEvents].reverse().map((ev) => {
+        const li = document.createElement("li");
+        const color =
+          ev.level === "error"
+            ? "text-rose-300"
+            : ev.level === "warn"
+              ? "text-amber-300"
+              : "text-zinc-300";
+        li.className = color;
+        li.textContent = `[${ev.time}] ${ev.message}`;
+        return li;
+      });
+      eventLogEl.replaceChildren(...items);
+    }
 
     const warningMessage =
       externalNatWarning ??
