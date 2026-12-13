@@ -8,6 +8,7 @@ import {
   Copy,
   HardDrive,
   Link2,
+  ShieldAlert,
   Terminal,
   Users,
 } from "lucide-react";
@@ -157,6 +158,16 @@ export function SwarmBottomPanel({
               {activeWarning}
             </div>
           )}
+
+          {/* Non-intrusive WebRTC P2P IP visibility notice */}
+          <div className="flex items-start gap-2 rounded-lg border border-border/80 bg-zinc-950/60 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400/90" />
+            <span>
+              <strong className="font-medium text-foreground">P2P Privacy Notice:</strong>{" "}
+              WebRTC peer-to-peer streaming exposes your IP address to connected swarm peers and
+              signaling trackers. Use a trusted VPN if you require network anonymity.
+            </span>
+          </div>
 
           {/* Combined Piece Timeline (single horizontal line) + Speed & Piece Horizon Graph */}
           <SwarmSpeedGraph stats={stats} />

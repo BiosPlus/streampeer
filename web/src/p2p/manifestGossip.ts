@@ -143,6 +143,10 @@ export class ManifestGossipBus {
     }
   }
 
+  public reportRejection(reason: string): void {
+    this.onRejected?.(reason);
+  }
+
   public getLatest(): VerifiedManifestSnapshot | null {
     return this.latest;
   }
@@ -239,9 +243,15 @@ export function createSignedManifestLoaderClass(
             this.inner.getResponseHeader?.(MANIFEST_SIG_HEADER.toLowerCase()) ??
             null;
 
-          if (!sig) {
-            // Backward compatibility if an older v1 host didn't send a signature header
-            callbacks.onSuccess(response, stats, ctx, networkDetails);
+          if (!sig || !sig.trim()) {
+            const reason = `Missing required ${MANIFEST_SIG_HEADER} Ed25519 manifest signature (http)`;
+            gossipBus.reportRejection(reason);
+            callbacks.onError(
+              { code: 403, text: reason },
+              ctx,
+              networkDetails,
+              stats
+            );
             return;
           }
 

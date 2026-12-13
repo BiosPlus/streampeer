@@ -12,7 +12,7 @@ use std::{
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, Path as AxumPath, State,
+        ConnectInfo, Path as AxumPath, Query, State,
     },
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
@@ -21,7 +21,8 @@ use axum::{
 };
 use ed25519_dalek::SigningKey;
 use futures_util::StreamExt;
-use serde::Serialize;
+use rand::{rngs::OsRng, RngCore};
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::crypto::sign_manifest;
@@ -191,12 +192,20 @@ struct ServerState {
     signing_key: Arc<SigningKey>,
     metrics: Arc<OriginMetrics>,
     screencast_tx: Arc<Mutex<Option<mpsc::Sender<Vec<u8>>>>>,
+    screencast_token: String,
 }
 
 pub struct RunningOrigin {
     pub shutdown_tx: oneshot::Sender<()>,
     pub metrics: Arc<OriginMetrics>,
     pub screencast_tx: Arc<Mutex<Option<mpsc::Sender<Vec<u8>>>>>,
+    pub screencast_token: String,
+}
+
+fn generate_screencast_token() -> String {
+    let mut buf = [0u8; 16];
+    OsRng.fill_bytes(&mut buf);
+    hex::encode(buf)
 }
 
 pub async fn start_origin_server(
@@ -208,12 +217,14 @@ pub async fn start_origin_server(
 ) -> Result<RunningOrigin, String> {
     let metrics = Arc::new(OriginMetrics::new(seg_rate_per_min, seg_burst));
     let screencast_tx = Arc::new(Mutex::new(None));
+    let screencast_token = generate_screencast_token();
 
     let state = ServerState {
         hls_dir,
         signing_key: Arc::new(signing_key),
         metrics: Arc::clone(&metrics),
         screencast_tx: Arc::clone(&screencast_tx),
+        screencast_token: screencast_token.clone(),
     };
 
     let app = Router::new()
@@ -244,6 +255,7 @@ pub async fn start_origin_server(
         shutdown_tx,
         metrics,
         screencast_tx,
+        screencast_token,
     })
 }
 
@@ -277,21 +289,77 @@ fn apply_cors_headers(headers: &mut HeaderMap) {
 }
 
 fn extract_client_ip(headers: &HeaderMap, remote: SocketAddr) -> String {
-    if let Some(v) = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()) {
-        let trimmed = v.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    if let Some(v) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = v.split(',').next() {
-            let trimmed = first.trim();
+    // Only trust proxy forwarding headers when the TCP peer is local loopback (e.g. cloudflared).
+    if remote.ip().is_loopback() {
+        if let Some(v) = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()) {
+            let trimmed = v.trim();
             if !trimmed.is_empty() {
                 return trimmed.to_string();
             }
         }
+        if let Some(v) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = v.split(',').next() {
+                let trimmed = first.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
     }
     remote.ip().to_string()
+}
+
+/// Validates that a `/_screencast` WebSocket `Origin` header comes strictly from
+/// loopback (`localhost`, `127.0.0.1`, `[::1]`) or the Tauri desktop WebView (`tauri://localhost`, `http(s)://tauri.localhost`).
+pub fn is_allowed_screencast_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        return false;
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if rest.contains('/') || rest.contains('@') || rest.contains('?') || rest.contains('#') {
+        return false;
+    }
+
+    if scheme_lower == "tauri" {
+        return rest.eq_ignore_ascii_case("localhost");
+    }
+    if scheme_lower != "http" && scheme_lower != "https" {
+        return false;
+    }
+
+    let host = if rest.starts_with('[') {
+        match rest.find(']') {
+            Some(end) => {
+                let after = &rest[end + 1..];
+                if !after.is_empty()
+                    && !after
+                        .strip_prefix(':')
+                        .map(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                        .unwrap_or(false)
+                {
+                    return false;
+                }
+                &rest[..=end]
+            }
+            None => return false,
+        }
+    } else if let Some((h, port)) = rest.rsplit_once(':') {
+        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        h
+    } else {
+        rest
+    };
+
+    host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "[::1]"
+        || host.eq_ignore_ascii_case("tauri.localhost")
 }
 
 async fn serve_hls_file(
@@ -387,10 +455,39 @@ async fn serve_hls_file(
     resp
 }
 
+#[derive(Deserialize)]
+struct ScreencastQuery {
+    token: Option<String>,
+}
+
 async fn ws_screencast_handler(
     ws: WebSocketUpgrade,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<ScreencastQuery>,
     State(state): State<ServerState>,
 ) -> Response {
+    if !remote.ip().is_loopback() {
+        return (StatusCode::FORBIDDEN, "screencast requires loopback connection").into_response();
+    }
+
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !is_allowed_screencast_origin(origin) {
+        return (StatusCode::FORBIDDEN, "screencast origin not allowed").into_response();
+    }
+
+    let token_ok = query
+        .token
+        .as_deref()
+        .map(|t| t == state.screencast_token)
+        .unwrap_or(false);
+    if !token_ok {
+        return (StatusCode::FORBIDDEN, "invalid screencast session token").into_response();
+    }
+
     ws.on_upgrade(move |socket| handle_screencast_socket(socket, state))
 }
 
@@ -404,5 +501,40 @@ async fn handle_screencast_socket(mut socket: WebSocket, state: ServerState) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screencast_origin_allows_only_loopback_and_tauri() {
+        assert!(is_allowed_screencast_origin("tauri://localhost"));
+        assert!(is_allowed_screencast_origin("http://tauri.localhost"));
+        assert!(is_allowed_screencast_origin("https://tauri.localhost"));
+        assert!(is_allowed_screencast_origin("http://localhost:1420"));
+        assert!(is_allowed_screencast_origin("http://127.0.0.1:8080"));
+        assert!(is_allowed_screencast_origin("https://[::1]:1420"));
+
+        assert!(!is_allowed_screencast_origin(""));
+        assert!(!is_allowed_screencast_origin("null"));
+        assert!(!is_allowed_screencast_origin("https://evil.example"));
+        assert!(!is_allowed_screencast_origin("http://localhost.evil.example"));
+        assert!(!is_allowed_screencast_origin("http://127.0.0.1.evil.example:1420"));
+        assert!(!is_allowed_screencast_origin("http://localhost@evil.example"));
+        assert!(!is_allowed_screencast_origin("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn extract_client_ip_ignores_proxy_headers_from_non_loopback() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.5"));
+
+        let loopback: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+        assert_eq!(extract_client_ip(&headers, loopback), "203.0.113.5");
+
+        let external: SocketAddr = "198.51.100.9:54321".parse().unwrap();
+        assert_eq!(extract_client_ip(&headers, external), "198.51.100.9");
     }
 }

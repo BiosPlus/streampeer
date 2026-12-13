@@ -45,16 +45,55 @@ pub fn default_ram_disk_dir() -> PathBuf {
     }
 }
 
+/// Returns true when `dir` is located on Linux tmpfs RAM-backed `/dev/shm`.
+pub fn is_ram_backed_dir(dir: &Path) -> bool {
+    dir.starts_with("/dev/shm")
+}
+
+fn set_owner_only_perms(path: &Path, is_dir: bool) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if is_dir { 0o700 } else { 0o600 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .map_err(|e| format!("set permissions {:o} on {}: {e}", mode, path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, is_dir);
+    }
+    Ok(())
+}
+
+/// Redacts credentials and query/token parameters from any URLs in log strings
+/// so raw `yt-dlp` resolved CDN URLs or RTMP auth secrets never leak into logs.
+pub fn redact_log_urls(input: &str) -> String {
+    let re = Regex::new(r#"(?i)\b(https?|rtmps?|socks5h?)://[^\s'"<>]+"#).unwrap();
+    re.replace_all(input, |caps: &regex::Captures<'_>| {
+        let raw = &caps[0];
+        let no_creds = crate::vpn::redact_secret_url(raw);
+        if let Some(q_idx) = no_creds.find('?') {
+            format!("{}?<redacted>", &no_creds[..q_idx])
+        } else {
+            no_creds
+        }
+    })
+    .into_owned()
+}
+
 pub fn prepare_hls_dir(hls_dir: &Path, hls_media_key: &[u8; 16]) -> Result<PathBuf, String> {
     std::fs::create_dir_all(hls_dir).map_err(|e| format!("create hls dir: {e}"))?;
+    set_owner_only_perms(hls_dir, true)?;
     clean_dir_contents(hls_dir)?;
 
     let key_path = hls_dir.join(KEY_FILE_NAME);
     std::fs::write(&key_path, hls_media_key).map_err(|e| format!("write aes-128 key: {e}"))?;
+    set_owner_only_perms(&key_path, false)?;
 
     let keyinfo_path = hls_dir.join(KEYINFO_FILE_NAME);
     let content = format!("{LOCAL_KEY_URI}\n{}\n", key_path.display());
     std::fs::write(&keyinfo_path, content).map_err(|e| format!("write key_info: {e}"))?;
+    set_owner_only_perms(&keyinfo_path, false)?;
 
     Ok(keyinfo_path)
 }
@@ -300,7 +339,7 @@ fn spawn_ytdlp_stderr_logger(
                     } else {
                         "info"
                     };
-                    let _ = log_tx.send(LogEvent::now(label, level, trimmed.to_string()));
+                    let _ = log_tx.send(LogEvent::now(label, level, redact_log_urls(trimmed)));
                 }
             }
         });
@@ -380,7 +419,10 @@ pub async fn spawn_ytdlp_pipeline(
             let _ = log_tx.send(LogEvent::now(
                 "yt-dlp",
                 "info",
-                format!("Resolving direct URL (-f {fmt}) for {}…", opts.url),
+                format!(
+                    "Resolving direct URL (-f {fmt}) for {}…",
+                    redact_log_urls(&opts.url)
+                ),
             ));
             let mut ytdlp_args = vec!["-f".into(), fmt, "-g".into()];
             if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty())
@@ -396,7 +438,7 @@ pub async fn spawn_ytdlp_pipeline(
                 .map_err(|e| format!("failed to run yt-dlp: {e}"))?;
 
             if !output.status.success() {
-                let err_msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let err_msg = redact_log_urls(String::from_utf8_lossy(&output.stderr).trim());
                 return Err(format!("yt-dlp failed: {err_msg}"));
             }
 
@@ -452,7 +494,9 @@ pub async fn spawn_ytdlp_pipeline(
                 "info",
                 format!(
                     "Starting Dual-Pipe HD ({}, bitrate: {}) for {}…",
-                    opts.quality, opts.bitrate, opts.url
+                    opts.quality,
+                    opts.bitrate,
+                    redact_log_urls(&opts.url)
                 ),
             ));
 
@@ -565,7 +609,9 @@ pub async fn spawn_ytdlp_pipeline(
                 "info",
                 format!(
                     "Starting Single-Pipe ({}, -f {fmt}, bitrate: {}) for {}…",
-                    opts.quality, opts.bitrate, opts.url
+                    opts.quality,
+                    opts.bitrate,
+                    redact_log_urls(&opts.url)
                 ),
             ));
 
@@ -632,6 +678,14 @@ fn common_hls_output_args(
     list_size: u32,
 ) -> Vec<String> {
     vec![
+        "-map_metadata".into(),
+        "-1".into(),
+        "-fflags".into(),
+        "+bitexact".into(),
+        "-metadata".into(),
+        "service_provider=".into(),
+        "-metadata".into(),
+        "service_name=".into(),
         "-f".into(),
         "hls".into(),
         "-hls_time".into(),
@@ -654,7 +708,7 @@ fn spawn_stderr_logger(child: &mut Child, log_tx: mpsc::UnboundedSender<LogEvent
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if !line.trim().is_empty() {
-                    let _ = log_tx.send(LogEvent::now("ffmpeg", "warn", line));
+                    let _ = log_tx.send(LogEvent::now("ffmpeg", "warn", redact_log_urls(&line)));
                 }
             }
         });
@@ -782,4 +836,57 @@ pub fn spawn_screencast_ffmpeg(
     });
 
     Ok((child, tx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hls_output_args_strip_metadata_and_set_bitexact() {
+        let args = common_hls_output_args(
+            Path::new("/dev/shm/test-hls"),
+            Path::new("/dev/shm/test-hls/.streampeer.keyinfo"),
+            4,
+            12,
+        );
+        assert!(args.windows(2).any(|w| w == ["-map_metadata", "-1"]));
+        assert!(args.windows(2).any(|w| w == ["-fflags", "+bitexact"]));
+        assert!(args.windows(2).any(|w| w == ["-metadata", "service_provider="]));
+        assert!(args.windows(2).any(|w| w == ["-metadata", "service_name="]));
+    }
+
+    #[test]
+    fn redact_log_urls_scrubs_credentials_and_query_tokens() {
+        let line = "Opening https://cdn.example.com/video.mp4?token=secret123&sig=abc and rtmp://admin:hunter2@127.0.0.1:1935/live/stream";
+        let redacted = redact_log_urls(line);
+        assert!(!redacted.contains("secret123"));
+        assert!(!redacted.contains("hunter2"));
+        assert!(redacted.contains("https://cdn.example.com/video.mp4?<redacted>"));
+        assert!(redacted.contains("rtmp://***@127.0.0.1:1935/live/stream"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_hls_dir_sets_strict_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "streampeer-perm-test-{}",
+            std::process::id()
+        ));
+        let key = [0x42u8; 16];
+        let keyinfo = prepare_hls_dir(&dir, &key).unwrap();
+        let key_path = dir.join(KEY_FILE_NAME);
+
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let key_mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+        let info_mode = std::fs::metadata(&keyinfo).unwrap().permissions().mode() & 0o777;
+
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(key_mode, 0o600);
+        assert_eq!(info_mode, 0o600);
+
+        cleanup_hls_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

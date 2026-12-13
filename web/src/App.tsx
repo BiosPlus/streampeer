@@ -143,6 +143,16 @@ export function App() {
     }
   }, [viewMode, ramLimitMiB, mountPlayer]);
 
+  const scrubLocationHash = useCallback(() => {
+    if (window.location.hash) {
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}`
+      );
+    }
+  }, []);
+
   const syncFromLocationHash = useCallback(() => {
     const inspected = inspectLocationHash(window.location.hash);
     if (inspected.status === "valid") {
@@ -151,12 +161,14 @@ export function App() {
       setUnlockError(null);
       setPassphrase("");
       setViewMode("unlock");
+      // Scrub invite fragment from address bar / browser history immediately after reading into RAM
+      scrubLocationHash();
     } else {
       setActiveFragment(null);
       setMalformedHash(inspected.status === "malformed");
       setViewMode("landing");
     }
-  }, []);
+  }, [scrubLocationHash]);
 
   useEffect(() => {
     syncFromLocationHash();
@@ -186,11 +198,7 @@ export function App() {
       return;
     }
     setInviteError(null);
-    window.history.replaceState(
-      null,
-      "",
-      `${window.location.pathname}${window.location.search}#${res.fragment}`
-    );
+    scrubLocationHash();
     setActiveFragment(res.fragment);
     setMalformedHash(false);
     setPassphrase("");
@@ -211,6 +219,7 @@ export function App() {
     try {
       const decrypted = await decryptInvite(passphrase, activeFragment);
       setPassphrase("");
+      scrubLocationHash();
       activeInviteRef.current = decrypted;
       setViewMode("player");
     } catch (err) {
@@ -403,7 +412,11 @@ export function App() {
           <SwarmBottomPanel
             stats={stats}
             natWarning={natWarning}
-            shareUrl={window.location.href}
+            shareUrl={
+              activeFragment
+                ? `${window.location.origin}${window.location.pathname}${window.location.search}#${activeFragment}`
+                : window.location.href
+            }
             ramLimitMiB={ramLimitMiB}
             onApplyRamLimit={handleApplyRamLimit}
           />

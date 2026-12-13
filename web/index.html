@@ -3,6 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: https: http://127.0.0.1:* http://localhost:*; worker-src 'self' blob:; connect-src 'self' wss://tracker.webtorrent.dev wss://tracker.openwebtorrent.com wss://tracker.novage.com.ua https: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
     <title>StreamPeer — Zero-Knowledge P2P Live Stream</title>
   </head>
   <body class="min-h-dvh bg-zinc-950 text-zinc-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200">

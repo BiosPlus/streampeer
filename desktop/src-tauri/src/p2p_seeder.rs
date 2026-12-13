@@ -86,6 +86,7 @@ struct PendingOffer {
 struct SeederShared {
     api: API,
     proxy: Option<ProxySettings>,
+    filter_lan_host: bool,
     peer_id: String,
     info_hash: String,
     hls_dir: PathBuf,
@@ -146,14 +147,57 @@ fn swarm_id_to_info_hash(swarm_id_hex: &str) -> String {
     out
 }
 
+/// Generates a fully random 20-character anonymous WebTorrent `peer_id`
+/// with no broadcaster-identifying prefix (prevents trackers/observers from
+/// singling out Peer #0).
 fn generate_seeder_peer_id() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut rng = OsRng;
-    let mut out = String::from("-SP0S01-");
-    let mut buf = [0u8; 12];
+    let mut out = String::with_capacity(20);
+    let mut buf = [0u8; 20];
     rng.fill_bytes(&mut buf);
     for b in buf {
         out.push(ALPHABET[(b as usize) % ALPHABET.len()] as char);
+    }
+    out
+}
+
+/// Strips mDNS (`.local`) candidates and, when `filter_lan_host` is enabled (VPN/proxy active),
+/// strips private RFC1918 / link-local `typ host` ICE candidates from local SDP so host LAN
+/// metadata cannot leak to public WebTorrent trackers or remote peers.
+fn sanitize_local_sdp(sdp: &str, filter_lan_host: bool) -> String {
+    let mut out = String::with_capacity(sdp.len());
+    for line in sdp.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with("a=candidate:") {
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            // RFC 5245: a=candidate:<foundation> <component> <protocol> <priority> <ip> <port> typ <type> ...
+            if parts.len() >= 8 {
+                let addr = parts[4];
+                let cand_type = parts[7];
+                if addr.ends_with(".local") {
+                    continue;
+                }
+                if filter_lan_host && cand_type == "host" {
+                    if let Ok(ip) = addr.parse::<std::net::IpAddr>() {
+                        let is_private_lan = match ip {
+                            std::net::IpAddr::V4(v4) => {
+                                v4.is_private() || v4.is_link_local() || v4.is_loopback()
+                            }
+                            std::net::IpAddr::V6(v6) => {
+                                v6.is_loopback()
+                                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+                            }
+                        };
+                        if is_private_lan {
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out.push_str(line);
     }
     out
 }
@@ -219,9 +263,19 @@ pub fn start_p2p_seeder(
         ),
     ));
 
+    let filter_lan_host = vpn.connected || vpn.interface_name.is_some() || vpn.proxy.is_some();
+    if !vpn.connected {
+        let _ = log_tx.send(LogEvent::now(
+            "host",
+            "warn",
+            "[P2P Peer #0] No VPN active — Direct P2P WebRTC will expose your public IP to connected viewers and trackers. Connect a VPN in the VPN & Killswitch tab for anonymity.",
+        ));
+    }
+
     let shared = Arc::new(SeederShared {
         api,
         proxy: vpn.proxy,
+        filter_lan_host,
         peer_id,
         info_hash,
         hls_dir,
@@ -482,11 +536,12 @@ where
             },
         );
 
+        let sanitized_sdp = sanitize_local_sdp(&local_desc.sdp, shared.filter_lan_host);
         offers_json.push(json!({
             "offer_id": offer_id,
             "offer": {
                 "type": "offer",
-                "sdp": local_desc.sdp,
+                "sdp": sanitized_sdp,
             }
         }));
     }
@@ -610,6 +665,7 @@ async fn handle_tracker_message<S>(
             return;
         };
 
+        let sanitized_sdp = sanitize_local_sdp(&local_desc.sdp, shared.filter_lan_host);
         let reply = json!({
             "action": "announce",
             "info_hash": shared.info_hash,
@@ -618,7 +674,7 @@ async fn handle_tracker_message<S>(
             "offer_id": offer_id,
             "answer": {
                 "type": "answer",
-                "sdp": local_desc.sdp,
+                "sdp": sanitized_sdp,
             }
         })
         .to_string();
@@ -830,4 +886,40 @@ async fn serve_file_over_dc(
 
     let end = json!({ "t": "end", "reqId": req_id }).to_string();
     let _ = dc.send_text(end).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeder_peer_id_is_anonymous_and_random() {
+        let id1 = generate_seeder_peer_id();
+        let id2 = generate_seeder_peer_id();
+        assert_eq!(id1.len(), 20);
+        assert_eq!(id2.len(), 20);
+        assert_ne!(id1, id2);
+        assert!(!id1.starts_with("-SP0S01-"));
+        assert!(id1.chars().all(|c| c.is_ascii_alphanumeric()));
+    }
+
+    #[test]
+    fn sanitize_local_sdp_strips_mdns_and_private_lan_host_when_vpn_active() {
+        let sdp = concat!(
+            "v=0\r\n",
+            "a=candidate:1 1 udp 2122260223 192.168.1.42 54321 typ host\r\n",
+            "a=candidate:2 1 udp 2122260222 abcdef.local 54322 typ host\r\n",
+            "a=candidate:3 1 udp 1686052607 203.0.113.10 54323 typ srflx raddr 0.0.0.0 rport 0\r\n"
+        );
+
+        let filtered = sanitize_local_sdp(sdp, true);
+        assert!(!filtered.contains("192.168.1.42"));
+        assert!(!filtered.contains("abcdef.local"));
+        assert!(filtered.contains("203.0.113.10"));
+
+        let unfiltered_lan = sanitize_local_sdp(sdp, false);
+        assert!(unfiltered_lan.contains("192.168.1.42"));
+        assert!(!unfiltered_lan.contains("abcdef.local"));
+        assert!(unfiltered_lan.contains("203.0.113.10"));
+    }
 }

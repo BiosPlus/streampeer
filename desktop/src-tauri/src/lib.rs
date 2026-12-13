@@ -19,13 +19,13 @@ use crate::{
     origin::{start_origin_server, BroadcasterStats, OriginMetrics, RunningOrigin},
     p2p_seeder::{start_p2p_seeder, RunningP2PSeeder},
     pipeline::{
-        binary_exists, cleanup_hls_dir, default_ram_disk_dir, prepare_hls_dir, spawn_rtmp_ffmpeg,
-        spawn_screencast_ffmpeg, spawn_ytdlp_pipeline, start_cloudflared_tunnel, LogEvent,
-        YtdlpOptions,
+        binary_exists, cleanup_hls_dir, default_ram_disk_dir, is_ram_backed_dir, prepare_hls_dir,
+        spawn_rtmp_ffmpeg, spawn_screencast_ffmpeg, spawn_ytdlp_pipeline, start_cloudflared_tunnel,
+        LogEvent, YtdlpOptions,
     },
     vpn::{
-        connect_vpn as vpn_connect_impl, wipe_vpn_shm_dir, ActiveVpn, VpnConnectConfig,
-        VpnRoutingContext, VpnStatus,
+        connect_vpn as vpn_connect_impl, redact_secret_url, wipe_vpn_shm_dir, ActiveVpn,
+        VpnConnectConfig, VpnRoutingContext, VpnStatus,
     },
 };
 
@@ -403,6 +403,16 @@ async fn start_broadcast(
     ));
 
     let hls_dir = default_ram_disk_dir();
+    if !is_ram_backed_dir(&hls_dir) {
+        let _ = log_tx.send(LogEvent::now(
+            "host",
+            "warn",
+            format!(
+                "SECURITY WARNING: /dev/shm RAM disk unavailable — falling back to disk-backed directory ({}). Encrypted segments and AES-128 key may touch disk.",
+                hls_dir.display()
+            ),
+        ));
+    }
     let salt = generate_salt();
     let signing_key = generate_manifest_signer();
     let pub_key_bytes = signing_key.verifying_key().to_bytes();
@@ -581,7 +591,10 @@ async fn start_broadcast(
             let _ = log_tx.send(LogEvent::now(
                 "host",
                 "info",
-                format!("Listening for OBS / FFmpeg RTMP push on {rtmp_ingest_url}"),
+                format!(
+                    "Listening for OBS / FFmpeg RTMP push on {}",
+                    redact_secret_url(&rtmp_ingest_url)
+                ),
             ));
             (
                 Vec::new(),
@@ -604,7 +617,10 @@ async fn start_broadcast(
         swarm_id_short: keys.swarm_id.chars().take(12).collect(),
         ed25519_fingerprint: hex::encode(pub_key_bytes).chars().take(12).collect(),
         rtmp_ingest_url,
-        screencast_ws_url: format!("ws://127.0.0.1:{}/_screencast", config.http_port),
+        screencast_ws_url: format!(
+            "ws://127.0.0.1:{}/_screencast?token={}",
+            config.http_port, origin.screencast_token
+        ),
         hls_dir: hls_dir.display().to_string(),
     };
 

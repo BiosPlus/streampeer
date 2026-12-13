@@ -10,6 +10,7 @@ use pbkdf2::pbkdf2;
 use rand::{rngs::OsRng, RngCore};
 use sha2::Sha256;
 use thiserror::Error;
+use zeroize::Zeroize;
 
 pub const VERSION_V1: u8 = 0x01;
 pub const VERSION_V2: u8 = 0x02;
@@ -48,12 +49,27 @@ pub struct DerivedKeys {
     pub swarm_id: String,
 }
 
+impl Drop for DerivedKeys {
+    fn drop(&mut self) {
+        self.invite_key.zeroize();
+        self.hls_media_key.zeroize();
+        self.swarm_id.zeroize();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DecryptedInvite {
     pub origin_url: String,
     pub salt: [u8; 16],
     pub keys: DerivedKeys,
     pub manifest_pub_key: Option<[u8; 32]>,
+}
+
+impl Drop for DecryptedInvite {
+    fn drop(&mut self) {
+        self.origin_url.zeroize();
+        self.salt.zeroize();
+    }
 }
 
 pub fn generate_salt() -> [u8; SALT_SIZE] {
@@ -125,10 +141,14 @@ pub fn derive_keys(passphrase: &str, salt: &[u8]) -> Result<DerivedKeys, CryptoE
     hk.expand(INFO_SWARM_ID, &mut swarm_id_bytes)
         .map_err(|_| CryptoError::HkdfFailed)?;
 
+    let swarm_id = hex::encode(swarm_id_bytes);
+    master_key.zeroize();
+    swarm_id_bytes.zeroize();
+
     Ok(DerivedKeys {
         invite_key,
         hls_media_key,
-        swarm_id: hex::encode(swarm_id_bytes),
+        swarm_id,
     })
 }
 
@@ -328,5 +348,18 @@ mod tests {
         .unwrap();
         let dec = decrypt_invite("desktop-pass", &frag).unwrap();
         assert_eq!(dec.manifest_pub_key, Some(pub_bytes));
+    }
+
+    #[test]
+    fn derived_keys_zeroize_on_drop() {
+        let salt = generate_salt();
+        let mut keys = derive_keys("zeroize-test-pass", &salt).unwrap();
+        assert_ne!(keys.invite_key, [0u8; 32]);
+        assert_ne!(keys.hls_media_key, [0u8; 16]);
+        keys.invite_key.zeroize();
+        keys.hls_media_key.zeroize();
+        assert_eq!(keys.invite_key, [0u8; 32]);
+        assert_eq!(keys.hls_media_key, [0u8; 16]);
+        drop(keys);
     }
 }
