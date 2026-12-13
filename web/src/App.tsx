@@ -274,7 +274,10 @@ export function App() {
               )}
             </span>
             <span className="text-base font-semibold tracking-tight">StreamPeer</span>
-            <Badge variant="success" className="gap-1.5 text-[11px]">
+            <Badge
+              variant="outline"
+              className="gap-1.5 border-emerald-500/30 bg-emerald-500/15 text-[11px] text-emerald-400"
+            >
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               Zero-Knowledge P2P
             </Badge>
@@ -350,7 +353,11 @@ export function App() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   {malformedHash && (
-                    <Alert variant="warning" role="status" aria-live="polite">
+                    <Alert
+                      className="border-amber-500/35 bg-amber-500/10 text-amber-200 [&>svg]:text-amber-400"
+                      role="status"
+                      aria-live="polite"
+                    >
                       <AlertTriangle aria-hidden="true" />
                       <AlertDescription className="text-amber-200">
                         The invite link in the URL appears malformed or incomplete.
@@ -457,7 +464,10 @@ export function App() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <div className="mb-1">
-              <Badge variant="success" className="gap-1.5 text-[11px]">
+              <Badge
+                variant="outline"
+                className="gap-1.5 border-emerald-500/30 bg-emerald-500/15 text-[11px] text-emerald-400"
+              >
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                 Stream Invite Detected
               </Badge>

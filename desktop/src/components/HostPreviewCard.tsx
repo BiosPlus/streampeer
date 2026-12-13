@@ -433,8 +433,8 @@ export function HostPreviewCard({
                 </Badge>
               ) : playerState === "playing" ? (
                 <Badge
-                  variant="success"
-                  className="gap-1.5 rounded-full text-[10px] font-semibold uppercase tracking-wider"
+                  variant="outline"
+                  className="gap-1.5 rounded-full border-emerald-500/30 bg-emerald-500/15 text-[10px] font-semibold uppercase tracking-wider text-emerald-400"
                 >
                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
                   Live Encrypted HLS
@@ -448,8 +448,8 @@ export function HostPreviewCard({
                 </Badge>
               ) : (
                 <Badge
-                  variant="warning"
-                  className="gap-1.5 rounded-full text-[10px] font-semibold uppercase tracking-wider"
+                  variant="outline"
+                  className="gap-1.5 rounded-full border-amber-500/30 bg-amber-500/15 text-[10px] font-semibold uppercase tracking-wider text-amber-400"
                 >
                   <Loader2 className="size-2.5 animate-spin" aria-hidden="true" />
                   {playerState === "reconnecting"

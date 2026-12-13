@@ -95,7 +95,10 @@ export function SettingsTab({
             </div>
           </div>
           {isRunning && (
-            <Badge variant="warning" className="text-[11px]">
+            <Badge
+              variant="outline"
+              className="border-amber-500/30 bg-amber-500/15 text-[11px] text-amber-400"
+            >
               Locked while live
             </Badge>
           )}
@@ -249,7 +252,10 @@ export function SettingsTab({
                 </div>
               </div>
               {bin.ok ? (
-                <Badge variant="success" className="rounded-full text-[11px]">
+                <Badge
+                  variant="outline"
+                  className="rounded-full border-emerald-500/30 bg-emerald-500/15 text-[11px] text-emerald-400"
+                >
                   <CheckCircle2 aria-hidden="true" />
                   Ready
                 </Badge>

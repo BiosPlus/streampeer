@@ -169,12 +169,16 @@ export function VpnTab({
                 <Badge
                   variant={
                     isConnected
-                      ? "success"
+                      ? "outline"
                       : isTripped
                         ? "destructive"
                         : "secondary"
                   }
-                  className="rounded-full font-mono text-[10px] font-semibold uppercase"
+                  className={
+                    isConnected
+                      ? "rounded-full border-emerald-500/30 bg-emerald-500/15 font-mono text-[10px] font-semibold uppercase text-emerald-400"
+                      : "rounded-full font-mono text-[10px] font-semibold uppercase"
+                  }
                 >
                   {vpnStatus.state.replace("_", " ")}
                 </Badge>
@@ -277,7 +281,10 @@ export function VpnTab({
             </CardDescription>
           </div>
           {locked && (
-            <Badge variant="warning" className="text-[11px]">
+            <Badge
+              variant="outline"
+              className="border-amber-500/30 bg-amber-500/15 text-[11px] text-amber-400"
+            >
               <Lock aria-hidden="true" />
               {isConnected ? "Disconnect to edit" : "Locked while live"}
             </Badge>
@@ -315,7 +322,7 @@ export function VpnTab({
           {(mode === "wireguard" || mode === "openvpn") && (
             <div className="space-y-3 pt-1">
               {mode === "wireguard" && envStatus && !envStatus.wgQuick && (
-                <Alert variant="warning" className="rounded-lg px-3 py-2">
+                <Alert className="rounded-lg border-amber-500/35 bg-amber-500/10 px-3 py-2 text-amber-200 [&>svg]:text-amber-400">
                   <AlertTriangle aria-hidden="true" />
                   <AlertDescription className="text-xs text-amber-200">
                     <span>
@@ -327,7 +334,7 @@ export function VpnTab({
                 </Alert>
               )}
               {mode === "openvpn" && envStatus && !envStatus.openvpn && (
-                <Alert variant="warning" className="rounded-lg px-3 py-2">
+                <Alert className="rounded-lg border-amber-500/35 bg-amber-500/10 px-3 py-2 text-amber-200 [&>svg]:text-amber-400">
                   <AlertTriangle aria-hidden="true" />
                   <AlertDescription className="text-xs text-amber-200">
                     <span>
@@ -514,7 +521,7 @@ export function VpnTab({
           )}
 
           {isConnected && (
-            <Alert variant="success" className="rounded-lg px-3 py-2">
+            <Alert className="rounded-lg border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-200 [&>svg]:text-emerald-400">
               <CheckCircle2 aria-hidden="true" />
               <AlertDescription className="text-xs text-emerald-200">
                 Outbound WebRTC ICE (when TUN active), WebTorrent tracker announces, yt-dlp, and cloudflared are now protected by this VPN session.

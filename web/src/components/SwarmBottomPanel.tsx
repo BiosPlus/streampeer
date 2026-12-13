@@ -54,11 +54,23 @@ interface SwarmBottomPanelProps {
 
 const PEER_STATUS_BADGE: Record<
   PeerTelemetryRow["status"],
-  { label: string; variant: "success" | "secondary" | "warning" | "destructive" }
+  {
+    label: string;
+    variant: "outline" | "secondary" | "destructive";
+    className?: string;
+  }
 > = {
-  active: { label: "Active", variant: "success" },
+  active: {
+    label: "Active",
+    variant: "outline",
+    className: "border-emerald-500/30 bg-emerald-500/15 text-emerald-400",
+  },
   grace: { label: "Grace", variant: "secondary" },
-  optimistic: { label: "Optimistic", variant: "warning" },
+  optimistic: {
+    label: "Optimistic",
+    variant: "outline",
+    className: "border-amber-500/30 bg-amber-500/15 text-amber-400",
+  },
   choked: { label: "Choked", variant: "destructive" },
 };
 
@@ -118,14 +130,14 @@ export function SwarmBottomPanel({
                 Swarm Inspector, Piece Timeline &amp; Config
               </span>
               <Badge
-                variant={
+                variant={health.level === "healthy" || health.level === "warning" ? "outline" : "secondary"}
+                className={
                   health.level === "healthy"
-                    ? "success"
+                    ? "border-emerald-500/30 bg-emerald-500/15 text-[11px] text-emerald-400"
                     : health.level === "warning"
-                      ? "warning"
-                      : "secondary"
+                      ? "border-amber-500/30 bg-amber-500/15 text-[11px] text-amber-400"
+                      : "text-[11px]"
                 }
-                className="text-[11px]"
               >
                 {health.label}
               </Badge>
@@ -136,7 +148,10 @@ export function SwarmBottomPanel({
                 <Users className="h-3 w-3 text-muted-foreground" />
                 {stats.connectedPeers}
               </Badge>
-              <Badge variant="success" className="font-mono text-[11px]">
+              <Badge
+                variant="outline"
+                className="border-emerald-500/30 bg-emerald-500/15 font-mono text-[11px] text-emerald-400"
+              >
                 P2P {formatPercent(p2pPct)}
               </Badge>
               <Badge variant="outline" className="gap-1 font-mono text-[11px] text-emerald-300">
@@ -153,7 +168,11 @@ export function SwarmBottomPanel({
 
         <CollapsibleContent className="border-t border-border/80 px-4 py-4 space-y-4">
           {activeWarning && (
-            <Alert variant="warning" role="status" aria-live="polite">
+            <Alert
+              className="border-amber-500/35 bg-amber-500/10 text-amber-200 [&>svg]:text-amber-400"
+              role="status"
+              aria-live="polite"
+            >
               <AlertTriangle aria-hidden="true" />
               <AlertDescription className="text-amber-200">
                 {activeWarning}
@@ -335,7 +354,12 @@ export function SwarmBottomPanel({
                               …{peer.peerId.slice(-10)}
                             </td>
                             <td className="px-3 py-2 font-sans">
-                              <Badge variant={badge.variant} className="text-[10px]">
+                              <Badge
+                                variant={badge.variant}
+                                className={
+                                  badge.className ? `text-[10px] ${badge.className}` : "text-[10px]"
+                                }
+                              >
                                 {badge.label}
                               </Badge>
                             </td>

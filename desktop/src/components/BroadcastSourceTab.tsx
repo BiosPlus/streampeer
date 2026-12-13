@@ -243,7 +243,10 @@ export function BroadcastSourceTab({
               </div>
             </div>
             {isRunning && (
-              <Badge variant="warning" className="text-[11px]">
+              <Badge
+                variant="outline"
+                className="border-amber-500/30 bg-amber-500/15 text-[11px] text-amber-400"
+              >
                 Locked while live
               </Badge>
             )}
@@ -533,8 +536,8 @@ export function BroadcastSourceTab({
                   </div>
                   {selected && (
                     <Badge
-                      variant="success"
-                      className="rounded-full text-[10px] font-semibold uppercase tracking-wider"
+                      variant="outline"
+                      className="rounded-full border-emerald-500/30 bg-emerald-500/15 text-[10px] font-semibold uppercase tracking-wider text-emerald-400"
                     >
                       Selected
                     </Badge>

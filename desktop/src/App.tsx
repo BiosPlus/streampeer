@@ -882,8 +882,8 @@ export function App() {
                   </h1>
                   {isRunning ? (
                     <Badge
-                      variant="success"
-                      className="gap-1.5 rounded-full px-2.5 text-[11px] font-semibold tracking-wide"
+                      variant="outline"
+                      className="gap-1.5 rounded-full border-emerald-500/30 bg-emerald-500/15 px-2.5 text-[11px] font-semibold tracking-wide text-emerald-400"
                     >
                       <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
                       LIVE
@@ -927,12 +927,16 @@ export function App() {
                     key={b.key}
                     variant={
                       b.ok === true
-                        ? "success"
+                        ? "outline"
                         : b.ok === false
                           ? "destructive"
                           : "secondary"
                     }
-                    className="py-1 font-mono text-[11px]"
+                    className={
+                      b.ok === true
+                        ? "border-emerald-500/30 bg-emerald-500/15 py-1 font-mono text-[11px] text-emerald-400"
+                        : "py-1 font-mono text-[11px]"
+                    }
                   >
                     {b.ok === true ? (
                       <CheckCircle2 aria-hidden="true" />
@@ -1011,8 +1015,8 @@ export function App() {
                     )}
                     {tab.id === "stats" && isRunning && (
                       <Badge
-                        variant="success"
-                        className="rounded-full px-1.5 py-0 font-mono text-[10px] tabular-nums"
+                        variant="outline"
+                        className="rounded-full border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0 font-mono text-[10px] tabular-nums text-emerald-400"
                       >
                         {stats.activePeers}
                       </Badge>
@@ -1037,9 +1041,8 @@ export function App() {
           {/* Live Invite Banner */}
           {isRunning && session?.inviteUrl && (
             <Alert
-              variant="success"
               role="status"
-              className="flex flex-wrap items-center justify-between gap-3 py-2.5"
+              className="flex flex-wrap items-center justify-between gap-3 border-emerald-500/30 bg-emerald-500/10 py-2.5 text-emerald-200 [&>svg]:text-emerald-400"
             >
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="shrink-0 font-semibold text-emerald-300">
@@ -1073,9 +1076,8 @@ export function App() {
           {/* Cloudflare Quick Tunnel Cooldown Banner */}
           {quickTunnelBlocked && (
             <Alert
-              variant="warning"
               role="status"
-              className="flex flex-wrap items-center justify-between gap-3"
+              className="flex flex-wrap items-center justify-between gap-3 border-amber-500/35 bg-amber-500/10 text-amber-200 [&>svg]:text-amber-400"
             >
               <div className="flex items-start gap-2.5">
                 <Clock className="mt-0.5 size-4 shrink-0 text-amber-400" aria-hidden="true" />

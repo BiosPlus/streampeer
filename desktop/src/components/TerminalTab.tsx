@@ -266,8 +266,12 @@ export function TerminalTab({
                   </span>
                   {entry.level !== "info" && (
                     <Badge
-                      variant={entry.level === "error" ? "destructive" : "warning"}
-                      className="rounded px-1 py-0 text-[10px] font-semibold uppercase"
+                      variant={entry.level === "error" ? "destructive" : "outline"}
+                      className={
+                        entry.level === "error"
+                          ? "rounded px-1 py-0 text-[10px] font-semibold uppercase"
+                          : "rounded border-amber-500/30 bg-amber-500/15 px-1 py-0 text-[10px] font-semibold uppercase text-amber-400"
+                      }
                     >
                       {entry.level}
                     </Badge>

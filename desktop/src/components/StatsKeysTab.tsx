@@ -166,7 +166,10 @@ export function StatsKeysTab({
           </div>
 
           {session?.running && (
-            <Badge variant="success" className="rounded-full px-2.5 text-[11px]">
+            <Badge
+              variant="outline"
+              className="rounded-full border-emerald-500/30 bg-emerald-500/15 px-2.5 text-[11px] text-emerald-400"
+            >
               Active Session
             </Badge>
           )}
