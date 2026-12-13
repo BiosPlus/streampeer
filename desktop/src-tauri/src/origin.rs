@@ -270,6 +270,10 @@ fn apply_cors_headers(headers: &mut HeaderMap) {
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
         HeaderValue::from_static("Content-Length, Content-Range, X-StreamPeer-Sig"),
     );
+    headers.insert(
+        header::HeaderName::from_static("access-control-allow-private-network"),
+        HeaderValue::from_static("true"),
+    );
 }
 
 fn extract_client_ip(headers: &HeaderMap, remote: SocketAddr) -> String {
