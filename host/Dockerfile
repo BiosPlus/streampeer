@@ -31,6 +31,6 @@ ENV RTMP_LISTEN="127.0.0.1:1935" \
     EGRESS_MODE="quicktunnel" \
     RATE_LIMIT_SEGMENTS_PER_MIN="35" \
     RATE_LIMIT_BURST="6" \
-    HLS_LIST_SIZE="10"
+    HLS_LIST_SIZE="60"
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

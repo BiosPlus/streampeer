@@ -20,7 +20,7 @@ const (
 	DefaultViewerBaseURL          = "https://streampeer.pages.dev"
 	DefaultRateLimitSegmentsPerMn = 35
 	DefaultRateLimitBurst         = 6
-	DefaultHLSListSize            = 10
+	DefaultHLSListSize            = 60
 	DefaultFFmpegBin              = "ffmpeg"
 )
 
