@@ -1,0 +1,63 @@
+services:
+  gluetun:
+    image: qmcgaw/gluetun:v3
+    container_name: streampeer-gluetun
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      # Bind RTMP strictly to host loopback so OBS connects locally without exposing RTMP to LAN.
+      - "127.0.0.1:1935:1935"
+    environment:
+      - VPN_SERVICE_PROVIDER=${VPN_SERVICE_PROVIDER:-custom}
+      - VPN_TYPE=${VPN_TYPE:-wireguard}
+      # WireGuard settings (used when VPN_TYPE=wireguard)
+      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY:-}
+      - WIREGUARD_ADDRESSES=${WIREGUARD_ADDRESSES:-}
+      - WIREGUARD_PUBLIC_KEY=${WIREGUARD_PUBLIC_KEY:-}
+      - WIREGUARD_ENDPOINT_IP=${WIREGUARD_ENDPOINT_IP:-}
+      - WIREGUARD_ENDPOINT_PORT=${WIREGUARD_ENDPOINT_PORT:-51820}
+      # OpenVPN settings (used when VPN_TYPE=openvpn)
+      - OPENVPN_USER=${OPENVPN_USER:-}
+      - OPENVPN_PASSWORD=${OPENVPN_PASSWORD:-}
+      - SERVER_COUNTRIES=${SERVER_COUNTRIES:-}
+      # Allow host-forwarded RTMP traffic into the Gluetun namespace while keeping VPN egress killswitch active.
+      - FIREWALL_INPUT_PORTS=1935
+      - DOT=on
+      - TZ=${TZ:-UTC}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  streampeer-host:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: streampeer-host
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    environment:
+      - STREAM_PASSWORD=${STREAM_PASSWORD:-}
+      - AUTO_GENERATE_PASSWORD=${AUTO_GENERATE_PASSWORD:-false}
+      # Inside the gluetun namespace, bind 0.0.0.0:1935 so Docker's 127.0.0.1:1935:1935 host port forward reaches FFmpeg.
+      - RTMP_LISTEN=0.0.0.0:1935
+      - HTTP_LISTEN=${HTTP_LISTEN:-127.0.0.1:8080}
+      - HLS_DIR=/dev/shm/streampeer
+      - VIEWER_BASE_URL=${VIEWER_BASE_URL:-https://streampeer.pages.dev}
+      - EGRESS_MODE=${EGRESS_MODE:-quicktunnel}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      - ZROK_ENABLE_TOKEN=${ZROK_ENABLE_TOKEN:-}
+      - RATE_LIMIT_SEGMENTS_PER_MIN=${RATE_LIMIT_SEGMENTS_PER_MIN:-6}
+      - RATE_LIMIT_BURST=${RATE_LIMIT_BURST:-2}
+    read_only: true
+    tmpfs:
+      - /dev/shm/streampeer:size=256m,mode=0700
+      - /tmp:size=32m
+    restart: unless-stopped
