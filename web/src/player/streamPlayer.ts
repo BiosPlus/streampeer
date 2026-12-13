@@ -1,6 +1,11 @@
 import Hls, { type HlsConfig } from "hls.js";
 import { HlsJsP2PEngine } from "p2p-media-loader-hlsjs";
 import type { DecryptedInvite } from "../crypto";
+import {
+  attachChokingToEngine,
+  type AttachedChokingController,
+  type ChokingPolicyConfig,
+} from "../p2p/choking";
 import { createLocalKeyLoaderClass, type LoaderConstructor } from "./keyLoader";
 
 export const DEFAULT_ANNOUNCE_TRACKERS: readonly string[] = [
@@ -27,11 +32,13 @@ export interface StreamPlayerCallbacks {
   onStatusChange?: (status: string) => void;
   onStatsUpdate?: (stats: SwarmStatsSnapshot) => void;
   onFatalError?: (message: string) => void;
+  chokingPolicy?: Partial<ChokingPolicyConfig>;
 }
 
 export interface StreamPlayerController {
   readonly p2pEngine: HlsJsP2PEngine;
   readonly hls: Hls;
+  readonly choking: AttachedChokingController;
   getStats: () => SwarmStatsSnapshot;
   setChokedPeerCount: (count: number) => void;
   destroy: () => void;
@@ -107,6 +114,13 @@ export function createStreamPlayer(
 
   const p2pEngine = new HlsJsP2PEngine({
     core: buildCoreP2PConfig(invite.keys.swarmId),
+  });
+
+  const choking = attachChokingToEngine(p2pEngine, callbacks.chokingPolicy, {
+    onChokedStateChange: (count) => {
+      chokedPeers = count;
+      emitStats();
+    },
   });
 
   p2pEngine.addEventListener("onPeerConnect", ({ peerId }) => {
@@ -194,6 +208,7 @@ export function createStreamPlayer(
   return {
     p2pEngine,
     hls,
+    choking,
     getStats,
     setChokedPeerCount(count: number) {
       chokedPeers = Math.max(0, count);
@@ -205,6 +220,11 @@ export function createStreamPlayer(
       }
       destroyed = true;
       connectedPeerIds.clear();
+      try {
+        choking.destroy();
+      } catch {
+        // Ignore teardown errors
+      }
       try {
         hls.destroy();
       } catch {
