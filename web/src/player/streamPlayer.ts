@@ -15,8 +15,10 @@ export const DEFAULT_ANNOUNCE_TRACKERS: readonly string[] = [
 ];
 
 export const LIVE_SYNC_DURATION_COUNT = 4;
-export const LIVE_MAX_LATENCY_DURATION_COUNT = 8;
 export const DEFAULT_BACK_BUFFER_SEC = 120;
+// Match the 120s back-buffer (60 × 2s segments) so seeking back inside the
+// DVR window does not get snapped forward to the live edge on playlist refresh.
+export const LIVE_MAX_LATENCY_DURATION_COUNT = Math.ceil(DEFAULT_BACK_BUFFER_SEC / 2);
 
 export const DEFAULT_RAM_LIMIT_MIB = 512;
 export const MIN_RAM_LIMIT_MIB = 64;
