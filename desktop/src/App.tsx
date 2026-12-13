@@ -28,6 +28,7 @@ import { BroadcastSourceTab } from "@/components/BroadcastSourceTab";
 import { SettingsTab } from "@/components/SettingsTab";
 import { StatsKeysTab } from "@/components/StatsKeysTab";
 import { TerminalTab } from "@/components/TerminalTab";
+import { P2PDirectSwarm } from "@/p2p/directSwarm";
 import type {
   BroadcastStartConfig,
   BroadcasterStats,
@@ -157,7 +158,7 @@ export function App() {
   // Broadcast configuration state
   const [passphrase, setPassphrase] = useState("");
   const [sourceMode, setSourceMode] = useState<SourceMode>("screencast");
-  const [egressMode, setEgressMode] = useState<EgressMode>("quicktunnel");
+  const [egressMode, setEgressMode] = useState<EgressMode>("p2p");
   const [publicBaseUrl, setPublicBaseUrl] = useState("");
   const [viewerBaseUrl, setViewerBaseUrl] = useState("https://streampeer.pages.dev");
   const [httpPort, setHttpPort] = useState(8080);
@@ -189,6 +190,14 @@ export function App() {
   );
 
   const screencastStreamRef = useRef<MediaStream | null>(null);
+  const p2pSeederRef = useRef<P2PDirectSwarm | null>(null);
+  const p2pPollTimerRef = useRef<number | null>(null);
+  const p2pStatsRef = useRef({
+    peers: 0,
+    bytesUploaded: 0,
+    prevBytesUploaded: 0,
+    uploadBps: 0,
+  });
   const wsRef = useRef<WebSocket | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const sendChainRef = useRef<Promise<void>>(Promise.resolve());
@@ -304,9 +313,89 @@ export function App() {
     }
   }, []);
 
+  const stopP2PSeeder = useCallback(() => {
+    if (p2pPollTimerRef.current !== null) {
+      window.clearInterval(p2pPollTimerRef.current);
+      p2pPollTimerRef.current = null;
+    }
+    if (p2pSeederRef.current) {
+      p2pSeederRef.current.destroy();
+      p2pSeederRef.current = null;
+    }
+    p2pStatsRef.current = {
+      peers: 0,
+      bytesUploaded: 0,
+      prevBytesUploaded: 0,
+      uploadBps: 0,
+    };
+  }, []);
+
+  const startP2PSeeder = useCallback(
+    (info: SessionInfo) => {
+      stopP2PSeeder();
+      const baseUrl = info.localOriginUrl.replace(/\/+$/, "");
+
+      const swarm = new P2PDirectSwarm({
+        swarmId: info.swarmId,
+        role: "seeder",
+        maxCacheMiB: 256,
+        callbacks: {
+          onLog: (level, message) => appendLog("host", level, `[P2P Peer #0] ${message}`),
+          onPeerChange: (peers) => {
+            p2pStatsRef.current.peers = peers.length;
+          },
+          onBytesUploaded: (bytes) => {
+            p2pStatsRef.current.bytesUploaded += bytes;
+          },
+          resolveLocalFile: async (file) => {
+            if (file.includes("/") || file.includes("\\") || file.startsWith(".")) {
+              return null;
+            }
+            const res = await fetch(`${baseUrl}/${file}`, { cache: "no-store" });
+            if (!res.ok) return null;
+            const buf = await res.arrayBuffer();
+            return new Uint8Array(buf);
+          },
+        },
+      });
+
+      swarm.start();
+      p2pSeederRef.current = swarm;
+
+      let lastSeq = -1;
+      let lastText = "";
+      const pollManifest = async () => {
+        if (p2pSeederRef.current !== swarm) return;
+        try {
+          const res = await fetch(`${baseUrl}/stream.m3u8`, { cache: "no-store" });
+          if (!res.ok) return;
+          const text = await res.text();
+          const sig = res.headers.get("X-StreamPeer-Sig") ?? "";
+          if (!sig) return;
+          const match = /#EXT-X-MEDIA-SEQUENCE:(\d+)/.exec(text);
+          const seq = match && match[1] ? Number.parseInt(match[1], 10) : 0;
+          if (seq !== lastSeq || text !== lastText) {
+            lastSeq = seq;
+            lastText = text;
+            swarm.publishManifest({ seq, text, sig });
+          }
+        } catch {
+          // Wait until ffmpeg flushes first segment
+        }
+      };
+
+      void pollManifest();
+      p2pPollTimerRef.current = window.setInterval(() => {
+        void pollManifest();
+      }, 2000);
+    },
+    [appendLog, stopP2PSeeder]
+  );
+
   const handleStopBroadcast = useCallback(async () => {
     setIsBusy(true);
     setErrorBanner(null);
+    stopP2PSeeder();
     stopScreencastPipe();
     releaseMediaStream();
 
@@ -596,6 +685,12 @@ export function App() {
       const info = await invoke<SessionInfo>("start_broadcast", { config });
       setSession(info);
 
+      if (info.egressMode === "p2p" && info.swarmId) {
+        startP2PSeeder(info);
+      } else {
+        stopP2PSeeder();
+      }
+
       if (sourceMode === "screencast" && activeStream && info.screencastWsUrl) {
         startScreencastPipe(info.screencastWsUrl, activeStream);
       }
@@ -628,7 +723,9 @@ export function App() {
     rtmpPort,
     rtmpUsername,
     sourceMode,
+    startP2PSeeder,
     startScreencastPipe,
+    stopP2PSeeder,
     viewerBaseUrl,
     ytdlpBitrate,
     ytdlpCustomFormat,
@@ -719,7 +816,21 @@ export function App() {
 
       void listen<BroadcasterStats>("streampeer://stats", (event) => {
         if (cancelled) return;
-        setStats(event.payload);
+        const raw = event.payload;
+        if (p2pSeederRef.current) {
+          const p2p = p2pStatsRef.current;
+          const delta = Math.max(0, p2p.bytesUploaded - p2p.prevBytesUploaded);
+          p2p.prevBytesUploaded = p2p.bytesUploaded;
+          p2p.uploadBps = delta;
+          setStats({
+            ...raw,
+            activePeers: p2p.peers,
+            bytesSentTotal: p2p.bytesUploaded,
+            uploadBps: p2p.uploadBps,
+          });
+        } else {
+          setStats(raw);
+        }
       }).then((fn) => {
         if (cancelled) fn();
         else unlistenStats = fn;
@@ -730,6 +841,7 @@ export function App() {
       cancelled = true;
       unlistenLog?.();
       unlistenStats?.();
+      stopP2PSeeder();
       stopScreencastPipe();
       releaseMediaStream();
     };
@@ -737,6 +849,7 @@ export function App() {
     handleGeneratePassphrase,
     refreshEnvironment,
     releaseMediaStream,
+    stopP2PSeeder,
     stopScreencastPipe,
   ]);
 

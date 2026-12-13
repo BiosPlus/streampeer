@@ -8,6 +8,7 @@ import {
   KeyRound,
   Link2,
   Monitor,
+  Network,
   Radio,
   RefreshCw,
   Shield,
@@ -277,7 +278,26 @@ export function BroadcastSourceTab({
               <span className="mb-1.5 block text-xs font-medium text-zinc-300">
                 Egress Mode
               </span>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <button
+                  type="button"
+                  disabled={isRunning || isBusy}
+                  aria-pressed={egressMode === "p2p"}
+                  onClick={() => onEgressModeChange("p2p")}
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 disabled:cursor-not-allowed disabled:opacity-60 ${
+                    egressMode === "p2p"
+                      ? "border-emerald-500/60 bg-emerald-500/12 text-emerald-200"
+                      : "border-border bg-zinc-950/60 text-zinc-300 hover:bg-zinc-900"
+                  }`}
+                >
+                  <Network className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <div>
+                    <div className="font-medium">Direct P2P (No Tunnel)</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      WebRTC Peer #0 · zero 429s
+                    </div>
+                  </div>
+                </button>
                 <button
                   type="button"
                   disabled={isRunning || isBusy}
@@ -289,11 +309,11 @@ export function BroadcastSourceTab({
                       : "border-border bg-zinc-950/60 text-zinc-300 hover:bg-zinc-900"
                   }`}
                 >
-                  <Globe className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <Globe className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
                   <div>
-                    <div className="font-medium">Cloudflare Quick Tunnel</div>
+                    <div className="font-medium">Cloudflare Tunnel</div>
                     <div className="text-[11px] text-muted-foreground">
-                      Built-in ephemeral HTTPS URL
+                      Ephemeral HTTPS fallback
                     </div>
                   </div>
                 </button>
@@ -310,9 +330,9 @@ export function BroadcastSourceTab({
                 >
                   <Link2 className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
                   <div>
-                    <div className="font-medium">Custom HTTPS URL</div>
+                    <div className="font-medium">Custom URL</div>
                     <div className="text-[11px] text-muted-foreground">
-                      Reverse proxy, Caddy, or named tunnel
+                      Caddy / named tunnel
                     </div>
                   </div>
                 </button>

@@ -1,11 +1,20 @@
 import Hls, { type HlsConfig } from "hls.js";
 import { HlsJsP2PEngine } from "p2p-media-loader-hlsjs";
-import type { DecryptedInvite } from "../crypto";
+import { verifyManifestSignature, type DecryptedInvite } from "../crypto";
 import {
   attachChokingToEngine,
   type AttachedChokingController,
   type ChokingPolicyConfig,
 } from "../p2p/choking";
+import {
+  createDirectP2PFragmentLoaderClass,
+  createDirectP2PPlaylistLoaderClass,
+} from "../p2p/directHlsLoaders";
+import {
+  P2PDirectSwarm,
+  isDirectP2POrigin,
+  type DirectManifestPayload,
+} from "../p2p/directSwarm";
 import {
   ManifestGossipBus,
   createSignedManifestLoaderClass,
@@ -381,8 +390,18 @@ export function createStreamPlayer(
   };
 
   let chokingRef: AttachedChokingController | null = null;
+  let directSwarmRef: P2PDirectSwarm | null = null;
 
   const getPeerRows = (): PeerTelemetryRow[] => {
+    if (directSwarmRef) {
+      return directSwarmRef.getConnectedPeers().map((p) => ({
+        peerId: p.role === "seeder" ? `Host (${p.peerId.slice(-6)})` : p.peerId,
+        bytesDownloadedFromPeer: p.bytesDownloaded,
+        bytesUploadedToPeer: p.bytesUploaded,
+        connectedAt: p.connectedAt,
+        status: "active",
+      }));
+    }
     if (!chokingRef) return [];
     const now = Date.now();
     const mgr = chokingRef.manager;
@@ -584,26 +603,157 @@ export function createStreamPlayer(
       })
     : null;
 
+  const isDirectP2P = isDirectP2POrigin(invite.originUrl);
   const p2pHlsConfig = p2pEngine.getConfigForHlsJs();
   const getKey = () => (destroyed ? null : invite.keys.hlsMediaKey);
 
-  // Wrap both the default loader (used by hls.js for #EXT-X-KEY) and the P2P
-  // fragment loader so `streampeer://local` is always resolved locally.
+  // Wrap the default loader (used by hls.js for #EXT-X-KEY) so `streampeer://local`
+  // is always resolved locally from in-memory HKDF key material.
   const WrappedDefaultLoader = createLocalKeyLoaderClass(
     Hls.DefaultConfig.loader as unknown as LoaderConstructor,
     getKey
   );
-  const WrappedFragmentLoader = createLocalKeyLoaderClass(
-    p2pHlsConfig.fLoader as LoaderConstructor,
-    getKey
-  );
-  const WrappedPlaylistLoader = createSignedManifestLoaderClass(
-    p2pHlsConfig.pLoader as LoaderConstructor,
-    manifestGossip
-  );
+
+  let WrappedPlaylistLoader: LoaderConstructor;
+  let WrappedFragmentLoader: LoaderConstructor;
+
+  if (isDirectP2P) {
+    let latestDirectManifest: DirectManifestPayload | null = null;
+    const manifestWaiters: Array<{
+      resolve: (m: DirectManifestPayload) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }> = [];
+
+    const directSwarm = new P2PDirectSwarm({
+      swarmId: invite.keys.swarmId,
+      role: "viewer",
+      maxCacheMiB: ramLimitMiB,
+      callbacks: {
+        onLog: (level, message) => {
+          pushEvent(level, message);
+          emitStats();
+        },
+        onPeerChange: (peers) => {
+          connectedPeerIds.clear();
+          for (const p of peers) connectedPeerIds.add(p.peerId);
+          emitStats();
+        },
+        onBytesDownloaded: (bytes) => {
+          bytesDownloadedP2P += bytes;
+          emitStats();
+        },
+        onBytesUploaded: (bytes) => {
+          bytesUploaded += bytes;
+          emitStats();
+        },
+        onManifest: (payload, fromPeerId) => {
+          void (async () => {
+            if (invite.manifestPubKey) {
+              const valid = await verifyManifestSignature(
+                invite.manifestPubKey,
+                payload.text,
+                payload.sig
+              );
+              if (!valid) {
+                pushEvent(
+                  "error",
+                  `Rejected forged Ed25519 manifest from ${fromPeerId.slice(-6)}`
+                );
+                emitStats();
+                return;
+              }
+            }
+            if (latestDirectManifest && payload.seq < latestDirectManifest.seq) {
+              return;
+            }
+            const isFirst = !latestDirectManifest;
+            latestDirectManifest = payload;
+            // Re-gossip verified manifest to other peers in the mesh
+            directSwarm.publishManifest(payload);
+
+            if (isFirst) {
+              pushEvent(
+                "info",
+                `Received verified Ed25519 manifest #${payload.seq} via Direct P2P`
+              );
+              emitStats();
+            }
+
+            while (manifestWaiters.length > 0) {
+              const w = manifestWaiters.shift();
+              if (w) {
+                clearTimeout(w.timer);
+                w.resolve(payload);
+              }
+            }
+          })();
+        },
+      },
+    });
+
+    directSwarmRef = directSwarm;
+    directSwarm.start();
+    pushEvent("info", "Direct P2P (tunnel-free) mode — discovering Peer #0 via trackers");
+
+    const directManifestStore = {
+      getLatest: () => latestDirectManifest,
+      waitForManifest: (timeoutMs: number) =>
+        new Promise<DirectManifestPayload>((resolve, reject) => {
+          if (latestDirectManifest) {
+            resolve(latestDirectManifest);
+            return;
+          }
+          const timer = setTimeout(() => {
+            const idx = manifestWaiters.findIndex((w) => w.timer === timer);
+            if (idx >= 0) manifestWaiters.splice(idx, 1);
+            reject(new Error("Timed out waiting for Peer #0 manifest over WebRTC"));
+          }, timeoutMs);
+          manifestWaiters.push({ resolve, reject, timer });
+        }),
+    };
+
+    WrappedPlaylistLoader = createDirectP2PPlaylistLoaderClass(directManifestStore);
+    WrappedFragmentLoader = createLocalKeyLoaderClass(
+      createDirectP2PFragmentLoaderClass(directSwarm, {
+        onSegmentStart: (url) => {
+          const id = extractSegmentSequenceFromUrl(url);
+          if (id !== null) {
+            upsertPiece(id, "loading", 0, segmentDurationSec);
+            emitStats();
+          }
+        },
+        onSegmentLoaded: (url, bytes) => {
+          const id = extractSegmentSequenceFromUrl(url);
+          if (id !== null) {
+            upsertPiece(id, "p2p", bytes, segmentDurationSec);
+            emitStats();
+          }
+        },
+        onSegmentError: (url, msg) => {
+          const id = extractSegmentSequenceFromUrl(url);
+          if (id !== null) {
+            upsertPiece(id, "error", 0, segmentDurationSec);
+          }
+          pushEvent("warn", `Direct P2P segment error: ${msg}`);
+          emitStats();
+        },
+      }),
+      getKey
+    );
+  } else {
+    WrappedFragmentLoader = createLocalKeyLoaderClass(
+      p2pHlsConfig.fLoader as LoaderConstructor,
+      getKey
+    );
+    WrappedPlaylistLoader = createSignedManifestLoaderClass(
+      p2pHlsConfig.pLoader as LoaderConstructor,
+      manifestGossip
+    );
+  }
 
   const hlsConfig: Partial<HlsConfig> = {
-    lowLatencyMode: p2pHlsConfig.lowLatencyMode,
+    lowLatencyMode: isDirectP2P ? false : p2pHlsConfig.lowLatencyMode,
     pLoader: WrappedPlaylistLoader as unknown as HlsConfig["pLoader"],
     fLoader: WrappedFragmentLoader as unknown as HlsConfig["fLoader"],
     loader: WrappedDefaultLoader as unknown as HlsConfig["loader"],
@@ -619,7 +769,9 @@ export function createStreamPlayer(
   };
 
   const hls = new Hls(hlsConfig);
-  p2pEngine.bindHls(hls);
+  if (!isDirectP2P) {
+    p2pEngine.bindHls(hls);
+  }
 
   callbacks.onStatusChange?.("Connecting to stream and P2P swarm...");
 
@@ -649,7 +801,12 @@ export function createStreamPlayer(
     const sn = data.frag.sn;
     if (typeof sn === "number") {
       const bytes = data.payload?.byteLength ?? data.frag.stats?.loaded ?? 0;
-      upsertPiece(sn, "http", bytes, data.frag.duration || segmentDurationSec);
+      upsertPiece(
+        sn,
+        isDirectP2P ? "p2p" : "http",
+        bytes,
+        data.frag.duration || segmentDurationSec
+      );
       emitStats();
     }
   });
@@ -727,6 +884,8 @@ export function createStreamPlayer(
       }
       destroyed = true;
       clearInterval(sampleTimer);
+      directSwarmRef?.destroy();
+      directSwarmRef = null;
       manifestGossip?.destroy();
       connectedPeerIds.clear();
       try {

@@ -66,8 +66,11 @@ pub struct BroadcastStartConfig {
 pub struct SessionInfo {
     pub running: bool,
     pub source_mode: String,
+    pub egress_mode: String,
     pub invite_url: String,
     pub public_base_url: String,
+    pub local_origin_url: String,
+    pub swarm_id: String,
     pub swarm_id_short: String,
     pub ed25519_fingerprint: String,
     pub rtmp_ingest_url: String,
@@ -230,8 +233,15 @@ async fn start_broadcast(
     let signing_key = generate_manifest_signer();
     let pub_key_bytes = signing_key.verifying_key().to_bytes();
 
-    // Start egress tunnel or validate custom URL
-    let (public_base_url, tunnel_child) = if config.egress_mode == "custom" {
+    // Start egress tunnel or configure Direct P2P / custom URL
+    let (public_base_url, tunnel_child) = if config.egress_mode == "p2p" {
+        let _ = log_tx.send(LogEvent::now(
+            "host",
+            "info",
+            "Direct P2P mode (tunnel-free) — Peer #0 WebRTC seeder will distribute signed manifests & segments directly.",
+        ));
+        ("https://p2p.streampeer.invalid".to_string(), None)
+    } else if config.egress_mode == "custom" {
         let raw = config
             .public_base_url
             .clone()
@@ -392,8 +402,11 @@ async fn start_broadcast(
     let info = SessionInfo {
         running: true,
         source_mode: config.source_mode.clone(),
+        egress_mode: config.egress_mode.clone(),
         invite_url: invite_url.clone(),
         public_base_url,
+        local_origin_url: format!("http://127.0.0.1:{}", config.http_port),
+        swarm_id: keys.swarm_id.clone(),
         swarm_id_short: keys.swarm_id.chars().take(12).collect(),
         ed25519_fingerprint: hex::encode(pub_key_bytes).chars().take(12).collect(),
         rtmp_ingest_url,

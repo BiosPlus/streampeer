@@ -1,6 +1,6 @@
 export type SourceMode = "screencast" | "rtmp" | "ytdlp";
 
-export type EgressMode = "quicktunnel" | "custom";
+export type EgressMode = "p2p" | "quicktunnel" | "custom";
 
 export type YtdlpQuality = "360p" | "480p" | "720p" | "1080p" | "1440p" | "best" | "custom";
 
@@ -45,8 +45,11 @@ export interface BroadcastStartConfig {
 export interface SessionInfo {
   running: boolean;
   sourceMode: string;
+  egressMode: string;
   inviteUrl: string;
   publicBaseUrl: string;
+  localOriginUrl: string;
+  swarmId: string;
   swarmIdShort: string;
   ed25519Fingerprint: string;
   rtmpIngestUrl: string;
