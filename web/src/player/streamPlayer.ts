@@ -27,12 +27,12 @@ export const DEFAULT_RAM_LIMIT_MIB = 512;
 export const MIN_RAM_LIMIT_MIB = 64;
 export const MAX_RAM_LIMIT_MIB = 4096;
 /**
- * Maximum age (in segments behind the newest observed segment) allowed to fall
- * back to the broadcaster's HTTP origin (~40s for 10s segments). Older segments
- * are served strictly from P2P peers so rewinding deep into a large viewer cache
- * never hammers the host for evicted files.
+ * Maximum age (in segments behind the newest live segment) allowed to fetch
+ * from the broadcaster's HTTP origin. Only the live edge (<= 2 segments behind)
+ * may hit HTTP so the swarm can seed new chunks; all back-scrubbed older pieces
+ * are strictly P2P-only and never hit the host.
  */
-export const ORIGIN_HTTP_MAX_AGE_SEGMENTS = 4;
+export const ORIGIN_HTTP_MAX_AGE_SEGMENTS = 2;
 
 export type PieceStatus =
   | "unavailable"
@@ -120,44 +120,33 @@ export function extractSegmentSequenceFromUrl(segmentUrl: string): number | null
 export function shouldBlockOldOriginHttpRequest(
   segmentUrl: string,
   latestSegmentId: number | null,
-  maxAgeSegments: number = ORIGIN_HTTP_MAX_AGE_SEGMENTS,
-  playlistSegmentIds?: ReadonlySet<number>
+  maxAgeSegments: number = ORIGIN_HTTP_MAX_AGE_SEGMENTS
 ): boolean {
   const seq = extractSegmentSequenceFromUrl(segmentUrl);
-  if (seq === null) return false;
-  // If the segment is actively listed in the host's current manifest, allow
-  // HTTP fallback when no P2P peer has it yet so one peer can seed it.
-  if (playlistSegmentIds && playlistSegmentIds.size > 0) {
-    return !playlistSegmentIds.has(seq);
-  }
-  if (latestSegmentId === null) return false;
+  if (seq === null || latestSegmentId === null) return false;
+  // Strictly enforce P2P-only for all back-scrubbed segments older than the live edge.
   return latestSegmentId - seq > maxAgeSegments;
 }
 
 export function buildCoreP2PConfig(
   swarmId: string,
   ramLimitMiB: number = DEFAULT_RAM_LIMIT_MIB,
-  getLatestSegmentId?: () => number | null,
-  getPlaylistSegmentIds?: () => ReadonlySet<number>
+  getLatestSegmentId?: () => number | null
 ) {
   return {
     swarmId,
     announceTrackers: [...DEFAULT_ANNOUNCE_TRACKERS],
     segmentMemoryStorageLimit: clampRamLimitMiB(ramLimitMiB),
     p2pDownloadTimeWindow: DEFAULT_BACK_BUFFER_SEC,
+    // 10s chunks (~1.5-2.5 MB) need more headroom over WebRTC than 2s chunks.
+    p2pNotReceivingBytesTimeoutMs: 6000,
+    p2pErrorRetries: 5,
     httpErrorRetries: 3,
     ...(getLatestSegmentId
       ? {
           httpRequestSetup: async (segmentUrl: string) => {
-            if (
-              shouldBlockOldOriginHttpRequest(
-                segmentUrl,
-                getLatestSegmentId(),
-                ORIGIN_HTTP_MAX_AGE_SEGMENTS,
-                getPlaylistSegmentIds?.()
-              )
-            ) {
-              throw new Error("Segment evicted from host playlist; P2P peers only.");
+            if (shouldBlockOldOriginHttpRequest(segmentUrl, getLatestSegmentId())) {
+              throw new Error("Back-scrubbed segment is P2P-only; HTTP origin blocked.");
             }
             return undefined;
           },
@@ -254,7 +243,6 @@ export function createStreamPlayer(
   const connectedPeerIds = new Set<string>();
   const recentEvents: SwarmLogEntry[] = [];
   const pieceMap = new Map<number, SegmentPiece>();
-  let playlistSegmentIds = new Set<number>();
   const speedHistory: TelemetrySample[] = [];
   let chokedPeers = 0;
   let bytesDownloadedP2P = 0;
@@ -427,12 +415,7 @@ export function createStreamPlayer(
   }, 1000);
 
   const p2pEngine = new HlsJsP2PEngine({
-    core: buildCoreP2PConfig(
-      invite.keys.swarmId,
-      ramLimitMiB,
-      () => latestSegmentId,
-      () => playlistSegmentIds
-    ),
+    core: buildCoreP2PConfig(invite.keys.swarmId, ramLimitMiB, () => latestSegmentId),
   });
 
   const choking = attachChokingToEngine(p2pEngine, callbacks.chokingPolicy, {
@@ -558,6 +541,8 @@ export function createStreamPlayer(
     // the live edge so all newer pieces are fetched and seeded to peers.
     maxBufferLength: DEFAULT_BACK_BUFFER_SEC,
     maxMaxBufferLength: DEFAULT_BACK_BUFFER_SEC,
+    fragLoadingMaxRetry: 4,
+    fragLoadingRetryDelay: 1000,
   };
 
   const hls = new Hls(hlsConfig);
@@ -578,14 +563,11 @@ export function createStreamPlayer(
     if (details.targetduration > 0) {
       segmentDurationSec = Math.round(details.targetduration);
     }
-    const nextPlaylistIds = new Set<number>();
     for (const frag of details.fragments) {
       if (typeof frag.sn === "number") {
-        nextPlaylistIds.add(frag.sn);
         upsertPiece(frag.sn, "available", 0, frag.duration || segmentDurationSec);
       }
     }
-    playlistSegmentIds = nextPlaylistIds;
     emitStats();
   });
 

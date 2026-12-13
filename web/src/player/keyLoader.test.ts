@@ -186,19 +186,24 @@ describe("StreamPeer local AES-128 key loader", () => {
     expect(snap.shareRatio).toBeCloseTo(0.5);
   });
 
-  it("blocks direct HTTP origin requests only for segments evicted from the host playlist", () => {
-    const playlistIds = new Set([88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99]);
-    // Listed in playlist -> allowed (tries P2P first, falls back to HTTP if no peer has it)
+  it("enforces P2P-only for back-scrubbed segments older than the live edge", () => {
+    // Live edge (<= 2 behind latest 99) -> allowed to fetch from HTTP origin to seed swarm
     expect(
-      shouldBlockOldOriginHttpRequest("https://origin.example/seg_00088.ts", 99, 4, playlistIds)
+      shouldBlockOldOriginHttpRequest("https://origin.example/seg_00099.ts", 99)
     ).toBe(false);
-    // Evicted from playlist -> blocked from hitting host (P2P peers only)
     expect(
-      shouldBlockOldOriginHttpRequest("https://origin.example/seg_00080.ts", 99, 4, playlistIds)
+      shouldBlockOldOriginHttpRequest("https://origin.example/seg_00097.ts", 99)
+    ).toBe(false);
+    // Back-scrubbed (> 2 behind latest 99) -> strictly P2P-only, never HTTP
+    expect(
+      shouldBlockOldOriginHttpRequest("https://origin.example/seg_00096.ts", 99)
+    ).toBe(true);
+    expect(
+      shouldBlockOldOriginHttpRequest("https://origin.example/seg_00088.ts", 99)
     ).toBe(true);
     // Manifest itself -> never blocked
     expect(
-      shouldBlockOldOriginHttpRequest("https://origin.example/stream.m3u8", 99, 4, playlistIds)
+      shouldBlockOldOriginHttpRequest("https://origin.example/stream.m3u8", 99)
     ).toBe(false);
   });
 });
