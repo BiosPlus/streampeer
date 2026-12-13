@@ -655,22 +655,57 @@ export function createStreamPlayer(
   });
 
   hls.on(Hls.Events.ERROR, (_event, data) => {
+    const httpCode = data.response?.code;
+    const httpText = data.response?.text;
+    const detail = [
+      data.details,
+      httpCode ? `HTTP ${httpCode}` : null,
+      httpText ? httpText : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
     if (!data.fatal) {
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && detail) {
+        pushEvent("warn", `HLS network warning: ${detail}`);
+        emitStats();
+      }
       return;
     }
+
+    pushEvent("error", `HLS fatal ${data.type}: ${detail || "unknown error"}`);
+
+    const isMixedContent =
+      typeof window !== "undefined" &&
+      window.location.protocol === "https:" &&
+      invite.originUrl.startsWith("http://");
+
     if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-      callbacks.onStatusChange?.("Network hiccup — reconnecting to swarm...");
+      if (isMixedContent && (!httpCode || httpCode === 0)) {
+        const msg =
+          "Blocked by browser Mixed Content (HTTPS viewer cannot fetch http:// origin). Use Cloudflare Quick Tunnel (HTTPS) or an HTTPS origin URL.";
+        pushEvent("error", msg);
+        callbacks.onStatusChange?.(msg);
+        emitStats();
+        return;
+      }
+      callbacks.onStatusChange?.(
+        `Network hiccup (${data.details}) — reconnecting to swarm...`
+      );
+      emitStats();
       hls.startLoad();
       return;
     }
     if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
       callbacks.onStatusChange?.("Recovering media playback...");
+      emitStats();
       hls.recoverMediaError();
       return;
     }
-    const msg = "Playback encountered an unrecoverable error.";
+    const msg = `Playback encountered an unrecoverable error (${data.details}).`;
     callbacks.onStatusChange?.(msg);
     callbacks.onFatalError?.(msg);
+    emitStats();
   });
 
   hls.loadSource(invite.originUrl);
