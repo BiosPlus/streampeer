@@ -149,42 +149,140 @@ pub async fn start_cloudflared_tunnel(
     Ok((public_url, child))
 }
 
-/// Resolves a direct streamable URL via `yt-dlp`.
-pub async fn resolve_ytdlp_url(
+/// Spawns `yt-dlp` streaming media directly to stdout (`-o -`) piped into `ffmpeg -re -i pipe:0`.
+///
+/// Piping directly avoids HTTP 403 Forbidden errors from YouTube / CDNs that bind signed
+/// `googlevideo.com` URLs to `yt-dlp`'s session headers and JS-solved tokens, while keeping
+/// zero temporary files on disk.
+pub fn spawn_ytdlp_pipeline(
     input_url: &str,
-    log_tx: &mpsc::UnboundedSender<LogEvent>,
-) -> Result<String, String> {
+    start_time: Option<&str>,
+    hls_dir: &Path,
+    keyinfo_path: &Path,
+    segment_time: u32,
+    list_size: u32,
+    log_tx: mpsc::UnboundedSender<LogEvent>,
+) -> Result<(Child, Child), String> {
+    let mut ytdlp_args = vec![
+        "-f".into(),
+        "b[height<=720][ext=mp4]/b[height<=720]/b".into(),
+        "--no-part".into(),
+        "--no-progress".into(),
+        "--no-warnings".into(),
+    ];
+    if let Some(ss) = start_time.map(str::trim).filter(|s| !s.is_empty()) {
+        ytdlp_args.push("--download-sections".into());
+        ytdlp_args.push(format!("*{ss}-inf"));
+    }
+    ytdlp_args.extend(["-o".into(), "-".into(), input_url.to_string()]);
+
     let _ = log_tx.send(LogEvent::now(
         "yt-dlp",
         "info",
-        format!("Resolving media stream for {input_url}…"),
+        format!("Starting yt-dlp stream pipe for {input_url}…"),
     ));
 
-    let output = Command::new("yt-dlp")
-        .args([
-            "-f",
-            "best[height<=720][ext=mp4]/best[height<=720]/best",
-            "-g",
-            input_url,
-        ])
-        .output()
-        .await
-        .map_err(|e| format!("failed to run yt-dlp: {e}"))?;
+    let mut ytdlp_child = Command::new("yt-dlp")
+        .args(&ytdlp_args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("spawn yt-dlp: {e}"))?;
 
-    if !output.status.success() {
-        let err_msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("yt-dlp failed: {err_msg}"));
+    let mut ytdlp_stdout = ytdlp_child
+        .stdout
+        .take()
+        .ok_or_else(|| "yt-dlp stdout unavailable".to_string())?;
+
+    if let Some(stderr) = ytdlp_child.stderr.take() {
+        let log_tx_yt = log_tx.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    let level = if trimmed.contains("ERROR") {
+                        "error"
+                    } else if trimmed.contains("WARNING") {
+                        "warn"
+                    } else {
+                        "info"
+                    };
+                    let _ = log_tx_yt.send(LogEvent::now("yt-dlp", level, trimmed.to_string()));
+                }
+            }
+        });
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let first_url = stdout
-        .lines()
-        .map(str::trim)
-        .find(|l| l.starts_with("http"))
-        .ok_or_else(|| "yt-dlp returned no playable URL".to_string())?;
+    let keyframe_sec = (segment_time / 2).max(2);
+    let mut ff_args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-re".into(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "veryfast".into(),
+        "-tune".into(),
+        "zerolatency".into(),
+        "-profile:v".into(),
+        "main".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-color_primaries".into(),
+        "bt709".into(),
+        "-color_trc".into(),
+        "bt709".into(),
+        "-colorspace".into(),
+        "bt709".into(),
+        "-color_range".into(),
+        "tv".into(),
+        "-b:v".into(),
+        "2000k".into(),
+        "-maxrate".into(),
+        "2000k".into(),
+        "-bufsize".into(),
+        "4000k".into(),
+        "-force_key_frames".into(),
+        format!("expr:gte(t,n_forced*{keyframe_sec})"),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "128k".into(),
+    ];
+    ff_args.extend(common_hls_output_args(
+        hls_dir,
+        keyinfo_path,
+        segment_time,
+        list_size,
+    ));
 
-    let _ = log_tx.send(LogEvent::now("yt-dlp", "info", "Resolved direct media URL."));
-    Ok(first_url.to_string())
+    let mut ffmpeg_child = Command::new("ffmpeg")
+        .args(&ff_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("spawn ffmpeg yt-dlp pipeline: {e}"))?;
+
+    let mut ffmpeg_stdin = ffmpeg_child
+        .stdin
+        .take()
+        .ok_or_else(|| "ffmpeg stdin unavailable".to_string())?;
+
+    spawn_stderr_logger(&mut ffmpeg_child, log_tx.clone());
+
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut ytdlp_stdout, &mut ffmpeg_stdin).await;
+        let _ = ffmpeg_stdin.shutdown().await;
+    });
+
+    Ok((ytdlp_child, ffmpeg_child))
 }
 
 fn common_hls_output_args(
@@ -257,80 +355,6 @@ pub fn spawn_rtmp_ffmpeg(
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("spawn ffmpeg rtmp listener: {e}"))?;
-
-    spawn_stderr_logger(&mut child, log_tx);
-    Ok(child)
-}
-
-/// Spawns FFmpeg pulling from a resolved `yt-dlp` URL with proper Rec.709 color tags.
-pub fn spawn_ytdlp_ffmpeg(
-    resolved_url: &str,
-    start_time: Option<&str>,
-    hls_dir: &Path,
-    keyinfo_path: &Path,
-    segment_time: u32,
-    list_size: u32,
-    log_tx: mpsc::UnboundedSender<LogEvent>,
-) -> Result<Child, String> {
-    let mut args = vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "warning".into(),
-        "-re".into(),
-    ];
-    if let Some(ss) = start_time.map(str::trim).filter(|s| !s.is_empty()) {
-        args.push("-ss".into());
-        args.push(ss.to_string());
-    }
-    let keyframe_sec = (segment_time / 2).max(2);
-    args.extend([
-        "-i".into(),
-        resolved_url.to_string(),
-        "-c:v".into(),
-        "libx264".into(),
-        "-preset".into(),
-        "veryfast".into(),
-        "-tune".into(),
-        "zerolatency".into(),
-        "-profile:v".into(),
-        "main".into(),
-        "-pix_fmt".into(),
-        "yuv420p".into(),
-        "-color_primaries".into(),
-        "bt709".into(),
-        "-color_trc".into(),
-        "bt709".into(),
-        "-colorspace".into(),
-        "bt709".into(),
-        "-color_range".into(),
-        "tv".into(),
-        "-b:v".into(),
-        "2000k".into(),
-        "-maxrate".into(),
-        "2000k".into(),
-        "-bufsize".into(),
-        "4000k".into(),
-        "-force_key_frames".into(),
-        format!("expr:gte(t,n_forced*{keyframe_sec})"),
-        "-c:a".into(),
-        "aac".into(),
-        "-b:a".into(),
-        "128k".into(),
-    ]);
-    args.extend(common_hls_output_args(
-        hls_dir,
-        keyinfo_path,
-        segment_time,
-        list_size,
-    ));
-
-    let mut child = Command::new("ffmpeg")
-        .args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("spawn ffmpeg yt-dlp pipeline: {e}"))?;
 
     spawn_stderr_logger(&mut child, log_tx);
     Ok(child)

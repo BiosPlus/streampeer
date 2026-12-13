@@ -6,15 +6,18 @@ use std::{path::PathBuf, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::{process::Child, sync::Mutex, task::JoinHandle};
+use tokio::{
+    process::Child,
+    sync::{mpsc, oneshot, Mutex},
+    task::JoinHandle,
+};
 
 use crate::{
     crypto::{encrypt_invite_v2, generate_manifest_signer, generate_salt},
     origin::{start_origin_server, BroadcasterStats, OriginMetrics, RunningOrigin},
     pipeline::{
-        binary_exists, cleanup_hls_dir, default_ram_disk_dir, prepare_hls_dir, resolve_ytdlp_url,
-        spawn_rtmp_ffmpeg, spawn_screencast_ffmpeg, spawn_ytdlp_ffmpeg, start_cloudflared_tunnel,
-        LogEvent,
+        binary_exists, cleanup_hls_dir, default_ram_disk_dir, prepare_hls_dir, spawn_rtmp_ffmpeg,
+        spawn_screencast_ffmpeg, spawn_ytdlp_pipeline, start_cloudflared_tunnel, LogEvent,
     },
 };
 
@@ -61,13 +64,67 @@ pub struct SessionInfo {
     pub hls_dir: String,
 }
 
+struct ManagedChild {
+    stop_tx: Option<oneshot::Sender<()>>,
+    handle: JoinHandle<()>,
+}
+
+impl ManagedChild {
+    fn spawn(
+        mut child: Child,
+        source: &'static str,
+        log_tx: mpsc::UnboundedSender<LogEvent>,
+    ) -> Self {
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let handle = tokio::spawn(async move {
+            tokio::select! {
+                _ = stop_rx => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+                res = child.wait() => {
+                    match res {
+                        Ok(status) => {
+                            let level = if status.success() { "info" } else { "error" };
+                            let _ = log_tx.send(LogEvent::now(
+                                source,
+                                level,
+                                format!("{source} exited ({status})."),
+                            ));
+                        }
+                        Err(e) => {
+                            let _ = log_tx.send(LogEvent::now(
+                                source,
+                                "error",
+                                format!("Failed waiting on {source}: {e}"),
+                            ));
+                        }
+                    }
+                }
+            }
+        });
+        Self {
+            stop_tx: Some(stop_tx),
+            handle,
+        }
+    }
+
+    async fn stop(mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.handle.await;
+    }
+}
+
 struct ActiveSession {
     info: SessionInfo,
     hls_dir: PathBuf,
     origin: Option<RunningOrigin>,
     metrics: Arc<OriginMetrics>,
-    tunnel_child: Option<Child>,
-    ffmpeg_child: Option<Child>,
+    tunnel_child: Option<ManagedChild>,
+    ytdlp_child: Option<ManagedChild>,
+    ffmpeg_child: Option<ManagedChild>,
     stats_task: JoinHandle<()>,
     log_task: JoinHandle<()>,
 }
@@ -75,11 +132,14 @@ struct ActiveSession {
 impl ActiveSession {
     async fn stop(mut self) {
         self.stats_task.abort();
-        if let Some(mut ff) = self.ffmpeg_child.take() {
-            let _ = ff.kill().await;
+        if let Some(yt) = self.ytdlp_child.take() {
+            yt.stop().await;
         }
-        if let Some(mut cf) = self.tunnel_child.take() {
-            let _ = cf.kill().await;
+        if let Some(ff) = self.ffmpeg_child.take() {
+            ff.stop().await;
+        }
+        if let Some(cf) = self.tunnel_child.take() {
+            cf.stop().await;
         }
         if let Some(origin) = self.origin.take() {
             let _ = origin.shutdown_tx.send(());
@@ -223,7 +283,7 @@ async fn start_broadcast(
     let seg_time = config.hls_segment_time.max(2);
     let list_size = config.hls_list_size.max(4);
 
-    let ffmpeg_child = match config.source_mode.as_str() {
+    let (ytdlp_child, ffmpeg_child) = match config.source_mode.as_str() {
         "screencast" => {
             let (child, tx) = spawn_screencast_ffmpeg(
                 &hls_dir,
@@ -238,7 +298,7 @@ async fn start_broadcast(
                 "info",
                 "Screencast WebSocket pipe ready — select a screen/window to begin streaming.",
             ));
-            Some(child)
+            (None, Some(ManagedChild::spawn(child, "ffmpeg", log_tx.clone())))
         }
         "ytdlp" => {
             let url = config
@@ -247,9 +307,8 @@ async fn start_broadcast(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "yt-dlp URL is required in yt-dlp mode.".to_string())?;
-            let resolved = resolve_ytdlp_url(url, &log_tx).await?;
-            let child = spawn_ytdlp_ffmpeg(
-                &resolved,
+            let (yt_child, ff_child) = spawn_ytdlp_pipeline(
+                url,
                 config.ytdlp_start_time.as_deref(),
                 &hls_dir,
                 &keyinfo_path,
@@ -260,9 +319,12 @@ async fn start_broadcast(
             let _ = log_tx.send(LogEvent::now(
                 "ffmpeg",
                 "info",
-                "Streaming resolved yt-dlp media into encrypted RAM-disk HLS.",
+                "Piping yt-dlp media into encrypted RAM-disk HLS.",
             ));
-            Some(child)
+            (
+                Some(ManagedChild::spawn(yt_child, "yt-dlp", log_tx.clone())),
+                Some(ManagedChild::spawn(ff_child, "ffmpeg", log_tx.clone())),
+            )
         }
         _ => {
             let child = spawn_rtmp_ffmpeg(
@@ -278,7 +340,7 @@ async fn start_broadcast(
                 "info",
                 format!("Listening for OBS / FFmpeg RTMP push on {rtmp_ingest_url}"),
             ));
-            Some(child)
+            (None, Some(ManagedChild::spawn(child, "ffmpeg", log_tx.clone())))
         }
     };
 
@@ -315,12 +377,15 @@ async fn start_broadcast(
         }
     });
 
+    let tunnel_child = tunnel_child.map(|c| ManagedChild::spawn(c, "cloudflared", log_tx.clone()));
+
     *state.session.lock().await = Some(ActiveSession {
         info: info.clone(),
         hls_dir,
         origin: Some(origin),
         metrics,
         tunnel_child,
+        ytdlp_child,
         ffmpeg_child,
         stats_task,
         log_task,
