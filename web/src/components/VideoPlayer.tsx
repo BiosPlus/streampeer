@@ -27,6 +27,8 @@ import {
 import { formatDurationSec } from "@/ui/swarmHud";
 
 const SCRUBBER_PIECE_COLORS: Record<PieceStatus, string> = {
+  unavailable: "bg-black",
+  available: "bg-zinc-700/80",
   p2p: "bg-emerald-500/85",
   http: "bg-amber-400/85",
   loading: "bg-sky-400/80 animate-pulse",
@@ -34,10 +36,12 @@ const SCRUBBER_PIECE_COLORS: Record<PieceStatus, string> = {
 };
 
 const SCRUBBER_SOURCE_LABELS: Record<PieceStatus, string> = {
+  unavailable: "Unavailable (not on server)",
+  available: "In Playlist (click to load)",
   p2p: "From Peers (P2P)",
   http: "Direct from Host (HTTP)",
   loading: "Downloading",
-  error: "Failed",
+  error: "Failed (click to retry)",
 };
 
 interface VideoPlayerProps {
@@ -325,7 +329,7 @@ export function VideoPlayer({ videoRef, stats, overlay }: VideoPlayerProps) {
             ) : (
               stats.pieces.map((piece) => (
                 <div
-                  key={piece.id}
+                  key={`${piece.status}-${piece.id}`}
                   className={`h-full min-w-[2px] flex-1 border-r border-black/25 last:border-r-0 ${SCRUBBER_PIECE_COLORS[piece.status]}`}
                 />
               ))

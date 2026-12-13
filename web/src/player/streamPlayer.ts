@@ -14,25 +14,33 @@ export const DEFAULT_ANNOUNCE_TRACKERS: readonly string[] = [
   "wss://tracker.novage.com.ua",
 ];
 
-export const LIVE_SYNC_DURATION_COUNT = 4;
+export const LIVE_SYNC_DURATION_COUNT = 2;
 export const DEFAULT_BACK_BUFFER_SEC = 120;
-// Match the 120s back-buffer (60 × 2s segments) so seeking back inside the
-// DVR window does not get snapped forward to the live edge on playlist refresh.
-export const LIVE_MAX_LATENCY_DURATION_COUNT = Math.ceil(DEFAULT_BACK_BUFFER_SEC / 2);
+export const DEFAULT_SEGMENT_DURATION_SEC = 10;
+// Match the 120s back-buffer (12 × 10s segments) so seeking back inside the
+// 2-minute DVR window does not get snapped forward to the live edge.
+export const LIVE_MAX_LATENCY_DURATION_COUNT = Math.ceil(
+  DEFAULT_BACK_BUFFER_SEC / DEFAULT_SEGMENT_DURATION_SEC
+);
 
 export const DEFAULT_RAM_LIMIT_MIB = 512;
 export const MIN_RAM_LIMIT_MIB = 64;
 export const MAX_RAM_LIMIT_MIB = 4096;
 /**
  * Maximum age (in segments behind the newest observed segment) allowed to fall
- * back to the broadcaster's HTTP origin (~30s for 2s segments). Older segments
+ * back to the broadcaster's HTTP origin (~40s for 10s segments). Older segments
  * are served strictly from P2P peers so rewinding deep into a large viewer cache
  * never hammers the host for evicted files.
  */
-export const ORIGIN_HTTP_MAX_AGE_SEGMENTS = 15;
-const MAX_TRACKED_PIECES = Math.ceil(DEFAULT_BACK_BUFFER_SEC / 2);
+export const ORIGIN_HTTP_MAX_AGE_SEGMENTS = 4;
 
-export type PieceStatus = "loading" | "p2p" | "http" | "error";
+export type PieceStatus =
+  | "unavailable"
+  | "available"
+  | "loading"
+  | "p2p"
+  | "http"
+  | "error";
 
 export interface SegmentPiece {
   id: number;
@@ -129,6 +137,7 @@ export function buildCoreP2PConfig(
     swarmId,
     announceTrackers: [...DEFAULT_ANNOUNCE_TRACKERS],
     segmentMemoryStorageLimit: clampRamLimitMiB(ramLimitMiB),
+    p2pDownloadTimeWindow: DEFAULT_BACK_BUFFER_SEC,
     httpErrorRetries: 1,
     ...(getLatestSegmentId
       ? {
@@ -242,9 +251,13 @@ export function createStreamPlayer(
   let currentUploadBps = 0;
   let infoHash: string | null = null;
   let latestSegmentId: number | null = null;
+  let segmentDurationSec = DEFAULT_SEGMENT_DURATION_SEC;
   let trackerErrors = 0;
   let peerConnectErrors = 0;
   let destroyed = false;
+
+  const getTargetSlotCount = () =>
+    Math.max(1, Math.round(DEFAULT_BACK_BUFFER_SEC / Math.max(1, segmentDurationSec)));
 
   const upsertPiece = (
     id: number,
@@ -256,23 +269,28 @@ export function createStreamPlayer(
       latestSegmentId = id;
     }
     const existing = pieceMap.get(id);
-    // Preserve loaded status if a late start/abort event arrives
+    // Do not downgrade an already-fetched piece back to available/loading/error
     if (
       existing &&
       (existing.status === "p2p" || existing.status === "http") &&
-      (status === "loading" || status === "error")
+      (status === "available" || status === "loading" || status === "error")
     ) {
       return;
     }
-    const dur = durationSec > 0 ? durationSec : existing?.durationSec ?? 2;
+    // Never overwrite p2p attribution with generic http fallback
+    if (existing?.status === "p2p" && status === "http") {
+      return;
+    }
+    const dur = durationSec > 0 ? durationSec : existing?.durationSec ?? segmentDurationSec;
     pieceMap.set(id, {
       id,
       status,
       bytesLength: bytesLength || existing?.bytesLength || 0,
       durationSec: dur,
     });
-    // Cull old pieces beyond the back-buffer window so memory & timeline stay bounded
-    while (pieceMap.size > MAX_TRACKED_PIECES) {
+    // Cull old pieces beyond the 120s back-buffer window
+    const maxSlots = getTargetSlotCount();
+    while (pieceMap.size > maxSlots) {
       const oldestKey = Math.min(...pieceMap.keys());
       pieceMap.delete(oldestKey);
     }
@@ -296,8 +314,26 @@ export function createStreamPlayer(
     return { videoTimelineSec: 0, playheadRatio: 1 };
   };
 
-  const getSortedPieces = (): SegmentPiece[] =>
-    Array.from(pieceMap.values()).sort((a, b) => a.id - b.id);
+  const getSortedPieces = (): SegmentPiece[] => {
+    const sorted = Array.from(pieceMap.values()).sort((a, b) => a.id - b.id);
+    if (sorted.length === 0) return [];
+    const targetSlots = getTargetSlotCount();
+    const missingCount = Math.max(0, targetSlots - sorted.length);
+    if (missingCount === 0) return sorted;
+
+    // Pad left side with black "unavailable" slots for time before stream started
+    const firstId = sorted[0]!.id;
+    const padding: SegmentPiece[] = [];
+    for (let i = missingCount; i >= 1; i--) {
+      padding.push({
+        id: firstId - i,
+        status: "unavailable",
+        bytesLength: 0,
+        durationSec: segmentDurationSec,
+      });
+    }
+    return [...padding, ...sorted];
+  };
 
   const computePieceHistorySec = (pieces: readonly SegmentPiece[]): number => {
     let total = 0;
@@ -339,7 +375,7 @@ export function createStreamPlayer(
         downloadBps: currentDownloadBps,
         uploadBps: currentUploadBps,
         pieceHistorySec,
-        videoTimelineSec: videoTimelineSec || pieceHistorySec,
+        videoTimelineSec: videoTimelineSec || DEFAULT_BACK_BUFFER_SEC,
         playheadRatio,
         speedHistory: [...speedHistory],
       }
@@ -510,6 +546,30 @@ export function createStreamPlayer(
     void videoEl.play().catch(() => {
       callbacks.onStatusChange?.("Live — click play to start playback");
     });
+  });
+
+  // Sync playlist window into pieceMap so the full 2-minute window appears immediately on join
+  hls.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
+    const details = data.details;
+    if (details.targetduration > 0) {
+      segmentDurationSec = Math.round(details.targetduration);
+    }
+    for (const frag of details.fragments) {
+      if (typeof frag.sn === "number") {
+        upsertPiece(frag.sn, "available", 0, frag.duration || segmentDurationSec);
+      }
+    }
+    emitStats();
+  });
+
+  // Ensure retried/recovered segments individually flip from error/loading -> loaded
+  hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
+    const sn = data.frag.sn;
+    if (typeof sn === "number") {
+      const bytes = data.payload?.byteLength ?? data.frag.stats?.loaded ?? 0;
+      upsertPiece(sn, "http", bytes, data.frag.duration || segmentDurationSec);
+      emitStats();
+    }
   });
 
   hls.on(Hls.Events.ERROR, (_event, data) => {

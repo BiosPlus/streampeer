@@ -174,8 +174,8 @@ describe("StreamPeer local AES-128 key loader", () => {
     expect(clampRamLimitMiB(8192)).toBe(4096);
     expect(clampRamLimitMiB(1024)).toBe(1024);
     expect(DEFAULT_ANNOUNCE_TRACKERS.length).toBe(3);
-    expect(LIVE_SYNC_DURATION_COUNT).toBe(4);
-    expect(LIVE_MAX_LATENCY_DURATION_COUNT).toBe(60);
+    expect(LIVE_SYNC_DURATION_COUNT).toBe(2);
+    expect(LIVE_MAX_LATENCY_DURATION_COUNT).toBe(12);
   });
 
   it("computes P2P ratio and share ratio accurately", () => {

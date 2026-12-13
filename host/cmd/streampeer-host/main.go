@@ -49,12 +49,13 @@ func run(args []string) error {
 	}()
 
 	remuxer, err := rtmp.NewRemuxer(rtmp.Options{
-		FFmpegBin:   cfg.FFmpegBin,
-		RTMPListen:  cfg.RTMPListen,
-		HLSDir:      session.Dir,
-		KeyInfoPath: session.KeyInfoPath,
-		ListSize:    cfg.HLSListSize,
-		Stderr:      os.Stderr,
+		FFmpegBin:      cfg.FFmpegBin,
+		RTMPListen:     cfg.RTMPListen,
+		HLSDir:         session.Dir,
+		KeyInfoPath:    session.KeyInfoPath,
+		SegmentTimeSec: cfg.HLSSegmentTimeSec,
+		ListSize:       cfg.HLSListSize,
+		Stderr:         os.Stderr,
 	})
 	if err != nil {
 		return err
@@ -116,7 +117,7 @@ func printStartupBanner(cfg config.Config, fragment string) {
 	fmt.Println("============================================================")
 	fmt.Printf("  OBS RTMP Ingest : rtmp://%s/live\n", cfg.RTMPListen)
 	fmt.Printf("  HTTP Origin     : http://%s\n", cfg.HTTPListen)
-	fmt.Printf("  RAM-Disk HLS    : %s (%d × 2s segments = %ds window)\n", cfg.HLSDir, cfg.HLSListSize, cfg.HLSListSize*2)
+	fmt.Printf("  RAM-Disk HLS    : %s (%d × %ds segments = %ds window)\n", cfg.HLSDir, cfg.HLSListSize, cfg.HLSSegmentTimeSec, cfg.HLSListSize*cfg.HLSSegmentTimeSec)
 	fmt.Printf("  Rate Limit      : %d seg/min (burst %d) per IP\n", cfg.RateLimitSegmentsPerMin, cfg.RateLimitBurst)
 	if cfg.PasswordWasGenerated {
 		fmt.Printf("  Passphrase      : %s  (auto-generated)\n", cfg.StreamPassword)

@@ -18,6 +18,8 @@ const PERIOD_OPTIONS: readonly { label: string; value: PeriodMode }[] = [
 ];
 
 const PIECE_BAR_CLASSES: Record<PieceStatus, string> = {
+  unavailable: "bg-black",
+  available: "bg-zinc-700/70",
   p2p: "bg-emerald-500",
   http: "bg-amber-400",
   loading: "bg-sky-400 animate-pulse",
@@ -25,6 +27,8 @@ const PIECE_BAR_CLASSES: Record<PieceStatus, string> = {
 };
 
 const PIECE_LABELS: Record<PieceStatus, string> = {
+  unavailable: "Unavailable (not on server yet)",
+  available: "In Playlist (not fetched yet)",
   p2p: "From Peers (P2P)",
   http: "Direct from Host (HTTP)",
   loading: "Downloading",
@@ -163,8 +167,12 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
               Direct from Host (HTTP: {httpCount})
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-xs bg-sky-400" />
-              Downloading
+              <span className="h-2 w-2 rounded-xs bg-zinc-700" />
+              In Playlist
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-xs border border-zinc-600 bg-black" />
+              Unavailable
             </span>
             <Badge variant="outline" className="font-mono text-[10px] tabular-nums">
               Buffer: -{formatDurationSec(stats.pieceHistorySec)}
@@ -172,7 +180,7 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
           </div>
         </div>
         <p className="text-[11px] text-muted-foreground">
-          Each slice is a 2s encrypted video chunk colored by where your browser fetched it (older chunks beyond ~30s pull from peers only).
+          Each slice is an encrypted video chunk colored by where your browser fetched it. Black indicates time before the stream started (unavailable on server).
         </p>
 
         {/* Strictly single horizontal line, never wraps, with live playhead marker */}
@@ -190,10 +198,14 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
               <>
                 {stats.pieces.map((piece, idx) => (
                   <div
-                    key={piece.id}
-                    title={`Segment #${piece.id} • ${PIECE_LABELS[piece.status]}${
-                      piece.bytesLength > 0 ? ` • ${formatBytes(piece.bytesLength)}` : ""
-                    } • ~${Math.max(0, (stats.pieces.length - 1 - idx) * piece.durationSec).toFixed(0)}s ago`}
+                    key={`${piece.status}-${piece.id}`}
+                    title={
+                      piece.status === "unavailable"
+                        ? `${PIECE_LABELS.unavailable} • ~${Math.max(0, (stats.pieces.length - 1 - idx) * piece.durationSec).toFixed(0)}s ago`
+                        : `Segment #${piece.id} • ${PIECE_LABELS[piece.status]}${
+                            piece.bytesLength > 0 ? ` • ${formatBytes(piece.bytesLength)}` : ""
+                          } • ~${Math.max(0, (stats.pieces.length - 1 - idx) * piece.durationSec).toFixed(0)}s ago`
+                    }
                     className={`h-full min-w-[2px] flex-1 border-r border-background/25 last:border-r-0 ${PIECE_BAR_CLASSES[piece.status]}`}
                   />
                 ))}

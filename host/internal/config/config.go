@@ -18,9 +18,10 @@ const (
 	DefaultHTTPListen             = "127.0.0.1:8080"
 	DefaultHLSDir                 = "/dev/shm/streampeer"
 	DefaultViewerBaseURL          = "https://streampeer.pages.dev"
-	DefaultRateLimitSegmentsPerMn = 35
-	DefaultRateLimitBurst         = 6
-	DefaultHLSListSize            = 60
+	DefaultRateLimitSegmentsPerMn = 12
+	DefaultRateLimitBurst         = 4
+	DefaultHLSSegmentTimeSec      = 10
+	DefaultHLSListSize            = 12
 	DefaultFFmpegBin              = "ffmpeg"
 )
 
@@ -36,6 +37,7 @@ type Config struct {
 	PublicBaseURL           string
 	RateLimitSegmentsPerMin int
 	RateLimitBurst          int
+	HLSSegmentTimeSec       int
 	HLSListSize             int
 	FFmpegBin               string
 }
@@ -60,6 +62,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		PublicBaseURL:           strings.TrimSpace(getenv("PUBLIC_BASE_URL")),
 		RateLimitSegmentsPerMin: parseIntEnv(getenv("RATE_LIMIT_SEGMENTS_PER_MIN"), DefaultRateLimitSegmentsPerMn),
 		RateLimitBurst:          parseIntEnv(getenv("RATE_LIMIT_BURST"), DefaultRateLimitBurst),
+		HLSSegmentTimeSec:       parseIntEnv(getenv("HLS_SEGMENT_TIME"), DefaultHLSSegmentTimeSec),
 		HLSListSize:             parseIntEnv(getenv("HLS_LIST_SIZE"), DefaultHLSListSize),
 		FFmpegBin:               envOrDefault(getenv, "FFMPEG_BIN", DefaultFFmpegBin),
 	}
@@ -73,7 +76,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&cfg.PublicBaseURL, "public-base-url", cfg.PublicBaseURL, "Public HTTPS origin base URL (env: PUBLIC_BASE_URL)")
 	fs.IntVar(&cfg.RateLimitSegmentsPerMin, "rate-limit-segments-per-min", cfg.RateLimitSegmentsPerMin, "Per-IP segment requests allowed per minute (env: RATE_LIMIT_SEGMENTS_PER_MIN)")
 	fs.IntVar(&cfg.RateLimitBurst, "rate-limit-burst", cfg.RateLimitBurst, "Per-IP segment rate-limiter burst size (env: RATE_LIMIT_BURST)")
-	fs.IntVar(&cfg.HLSListSize, "hls-list-size", cfg.HLSListSize, "Number of 2s HLS segments retained in RAM playlist (env: HLS_LIST_SIZE)")
+	fs.IntVar(&cfg.HLSSegmentTimeSec, "hls-segment-time", cfg.HLSSegmentTimeSec, "HLS segment duration in seconds (env: HLS_SEGMENT_TIME)")
+	fs.IntVar(&cfg.HLSListSize, "hls-list-size", cfg.HLSListSize, "Number of HLS segments retained in RAM playlist (env: HLS_LIST_SIZE)")
 	fs.StringVar(&cfg.FFmpegBin, "ffmpeg-bin", cfg.FFmpegBin, "Path to ffmpeg binary (env: FFMPEG_BIN)")
 
 	if err := fs.Parse(args); err != nil {
@@ -109,6 +113,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}
 	if cfg.RateLimitBurst <= 0 {
 		return Config{}, errors.New("RATE_LIMIT_BURST must be > 0")
+	}
+	if cfg.HLSSegmentTimeSec < 1 {
+		return Config{}, errors.New("HLS_SEGMENT_TIME must be >= 1")
 	}
 	if cfg.HLSListSize < 4 {
 		return Config{}, errors.New("HLS_LIST_SIZE must be >= 4")
