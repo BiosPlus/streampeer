@@ -23,6 +23,9 @@ function makeStats(
     trackerErrors: 0,
     peerConnectErrors: 0,
     recentEvents: [],
+    pieces: [],
+    ramLimitMiB: 512,
+    cachedBytesApprox: 0,
     ...overrides,
   };
 }

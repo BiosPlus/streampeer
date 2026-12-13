@@ -14,6 +14,7 @@ export interface UnlockViewController {
   setPlayerStatus: (message: string) => void;
   getVideoElement: () => HTMLVideoElement;
   getSwarmHudSlot: () => HTMLElement;
+  getSwarmDrawerSlot: () => HTMLElement;
   setHudVisible: (visible: boolean) => void;
   getActiveFragment: () => string | null;
 }
@@ -228,6 +229,8 @@ export function createUnlockView(
           </p>
           <span class="text-xs text-zinc-500">In-memory WebCrypto session</span>
         </div>
+
+        <div id="swarm-drawer-slot" class="mt-4"></div>
       </main>
     </div>
 
@@ -335,6 +338,7 @@ export function createUnlockView(
   );
   const streamVideo = queryRequired<HTMLVideoElement>(root, "#stream-video");
   const swarmHudSlot = queryRequired<HTMLDivElement>(root, "#swarm-hud-slot");
+  const swarmDrawerSlot = queryRequired<HTMLDivElement>(root, "#swarm-drawer-slot");
   const playerStatus = queryRequired<HTMLParagraphElement>(
     root,
     "#player-status"
@@ -587,6 +591,7 @@ export function createUnlockView(
     setPlayerStatus,
     getVideoElement: () => streamVideo,
     getSwarmHudSlot: () => swarmHudSlot,
+    getSwarmDrawerSlot: () => swarmDrawerSlot,
     setHudVisible,
     getActiveFragment: () => activeFragment,
   };

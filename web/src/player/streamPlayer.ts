@@ -17,6 +17,19 @@ export const DEFAULT_ANNOUNCE_TRACKERS: readonly string[] = [
 export const LIVE_SYNC_DURATION_COUNT = 4;
 export const LIVE_MAX_LATENCY_DURATION_COUNT = 8;
 
+export const DEFAULT_RAM_LIMIT_MIB = 512;
+export const MIN_RAM_LIMIT_MIB = 64;
+export const MAX_RAM_LIMIT_MIB = 4096;
+const MAX_TRACKED_PIECES = 120;
+
+export type PieceStatus = "loading" | "p2p" | "http" | "error";
+
+export interface SegmentPiece {
+  id: number;
+  status: PieceStatus;
+  bytesLength: number;
+}
+
 export interface SwarmLogEntry {
   time: string;
   level: "info" | "warn" | "error";
@@ -36,6 +49,9 @@ export interface SwarmStatsSnapshot {
   trackerErrors: number;
   peerConnectErrors: number;
   recentEvents: readonly SwarmLogEntry[];
+  pieces: readonly SegmentPiece[];
+  ramLimitMiB: number;
+  cachedBytesApprox: number;
 }
 
 export interface StreamPlayerCallbacks {
@@ -43,6 +59,14 @@ export interface StreamPlayerCallbacks {
   onStatsUpdate?: (stats: SwarmStatsSnapshot) => void;
   onFatalError?: (message: string) => void;
   chokingPolicy?: Partial<ChokingPolicyConfig>;
+  ramLimitMiB?: number;
+}
+
+export function clampRamLimitMiB(value: number): number {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_RAM_LIMIT_MIB;
+  }
+  return Math.min(MAX_RAM_LIMIT_MIB, Math.max(MIN_RAM_LIMIT_MIB, Math.round(value)));
 }
 
 export interface StreamPlayerController {
@@ -54,10 +78,14 @@ export interface StreamPlayerController {
   destroy: () => void;
 }
 
-export function buildCoreP2PConfig(swarmId: string) {
+export function buildCoreP2PConfig(
+  swarmId: string,
+  ramLimitMiB: number = DEFAULT_RAM_LIMIT_MIB
+) {
   return {
     swarmId,
     announceTrackers: [...DEFAULT_ANNOUNCE_TRACKERS],
+    segmentMemoryStorageLimit: clampRamLimitMiB(ramLimitMiB),
   };
 }
 
@@ -73,6 +101,9 @@ export function computeSwarmSnapshot(
     trackerErrors?: number;
     peerConnectErrors?: number;
     recentEvents?: readonly SwarmLogEntry[];
+    pieces?: readonly SegmentPiece[];
+    ramLimitMiB?: number;
+    cachedBytesApprox?: number;
   }
 ): SwarmStatsSnapshot {
   const totalDownloaded = bytesDownloadedP2P + bytesDownloadedHttp;
@@ -94,6 +125,9 @@ export function computeSwarmSnapshot(
     trackerErrors: diagnostics?.trackerErrors ?? 0,
     peerConnectErrors: diagnostics?.peerConnectErrors ?? 0,
     recentEvents: diagnostics?.recentEvents ?? [],
+    pieces: diagnostics?.pieces ?? [],
+    ramLimitMiB: diagnostics?.ramLimitMiB ?? DEFAULT_RAM_LIMIT_MIB,
+    cachedBytesApprox: diagnostics?.cachedBytesApprox ?? 0,
   };
 }
 
@@ -126,8 +160,11 @@ export function createStreamPlayer(
   }
 
   const startedAtMs = Date.now();
+  const ramLimitMiB = clampRamLimitMiB(callbacks.ramLimitMiB ?? DEFAULT_RAM_LIMIT_MIB);
+  const ramLimitBytes = ramLimitMiB * 1024 * 1024;
   const connectedPeerIds = new Set<string>();
   const recentEvents: SwarmLogEntry[] = [];
+  const pieceMap = new Map<number, SegmentPiece>();
   let chokedPeers = 0;
   let bytesDownloadedP2P = 0;
   let bytesDownloadedHttp = 0;
@@ -137,6 +174,26 @@ export function createStreamPlayer(
   let peerConnectErrors = 0;
   let destroyed = false;
 
+  const upsertPiece = (id: number, status: PieceStatus, bytesLength: number) => {
+    const existing = pieceMap.get(id);
+    // Preserve loaded status if a late start/abort event arrives
+    if (
+      existing &&
+      (existing.status === "p2p" || existing.status === "http") &&
+      (status === "loading" || status === "error")
+    ) {
+      return;
+    }
+    pieceMap.set(id, { id, status, bytesLength: bytesLength || existing?.bytesLength || 0 });
+    if (pieceMap.size > MAX_TRACKED_PIECES) {
+      const oldestKey = Math.min(...pieceMap.keys());
+      pieceMap.delete(oldestKey);
+    }
+  };
+
+  const getSortedPieces = (): SegmentPiece[] =>
+    Array.from(pieceMap.values()).sort((a, b) => a.id - b.id);
+
   const pushEvent = (level: SwarmLogEntry["level"], message: string) => {
     recentEvents.push({ time: formatLogTime(), level, message });
     if (recentEvents.length > 15) {
@@ -144,8 +201,10 @@ export function createStreamPlayer(
     }
   };
 
-  const getStats = (): SwarmStatsSnapshot =>
-    computeSwarmSnapshot(
+  const getStats = (): SwarmStatsSnapshot => {
+    const pieces = getSortedPieces();
+    const rawDownloaded = bytesDownloadedP2P + bytesDownloadedHttp;
+    return computeSwarmSnapshot(
       connectedPeerIds.size,
       chokedPeers,
       bytesDownloadedP2P,
@@ -157,8 +216,12 @@ export function createStreamPlayer(
         trackerErrors,
         peerConnectErrors,
         recentEvents: [...recentEvents],
+        pieces,
+        ramLimitMiB,
+        cachedBytesApprox: Math.min(rawDownloaded, ramLimitBytes),
       }
     );
+  };
 
   const emitStats = () => {
     if (!destroyed) {
@@ -167,7 +230,7 @@ export function createStreamPlayer(
   };
 
   const p2pEngine = new HlsJsP2PEngine({
-    core: buildCoreP2PConfig(invite.keys.swarmId),
+    core: buildCoreP2PConfig(invite.keys.swarmId, ramLimitMiB),
   });
 
   const choking = attachChokingToEngine(p2pEngine, callbacks.chokingPolicy, {
@@ -179,7 +242,22 @@ export function createStreamPlayer(
 
   p2pEngine.addEventListener("onStreamAdded", ({ stream }) => {
     infoHash = stream.infoHash.slice(0, 8);
-    pushEvent("info", `Announced swarm ${infoHash}… (${stream.streamId})`);
+    pushEvent("info", `Announced swarm ${infoHash}… (${stream.streamId}, ${ramLimitMiB} MiB RAM)`);
+    emitStats();
+  });
+
+  p2pEngine.addEventListener("onSegmentStart", ({ segment }) => {
+    upsertPiece(segment.externalId, "loading", 0);
+    emitStats();
+  });
+
+  p2pEngine.addEventListener("onSegmentLoaded", ({ segment, downloadSource, bytesLength }) => {
+    upsertPiece(segment.externalId, downloadSource, bytesLength);
+    emitStats();
+  });
+
+  p2pEngine.addEventListener("onSegmentError", ({ segment }) => {
+    upsertPiece(segment.externalId, "error", 0);
     emitStats();
   });
 

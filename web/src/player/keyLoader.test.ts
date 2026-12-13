@@ -14,9 +14,11 @@ import {
 } from "./keyLoader";
 import {
   DEFAULT_ANNOUNCE_TRACKERS,
+  DEFAULT_RAM_LIMIT_MIB,
   LIVE_MAX_LATENCY_DURATION_COUNT,
   LIVE_SYNC_DURATION_COUNT,
   buildCoreP2PConfig,
+  clampRamLimitMiB,
   computeSwarmSnapshot,
 } from "./streamPlayer";
 
@@ -165,6 +167,11 @@ describe("StreamPeer local AES-128 key loader", () => {
       "wss://tracker.openwebtorrent.com",
       "wss://tracker.novage.com.ua",
     ]);
+    expect(coreConfig.segmentMemoryStorageLimit).toBe(DEFAULT_RAM_LIMIT_MIB);
+    expect(DEFAULT_RAM_LIMIT_MIB).toBe(512);
+    expect(clampRamLimitMiB(16)).toBe(64);
+    expect(clampRamLimitMiB(8192)).toBe(4096);
+    expect(clampRamLimitMiB(1024)).toBe(1024);
     expect(DEFAULT_ANNOUNCE_TRACKERS.length).toBe(3);
     expect(LIVE_SYNC_DURATION_COUNT).toBe(4);
     expect(LIVE_MAX_LATENCY_DURATION_COUNT).toBe(8);

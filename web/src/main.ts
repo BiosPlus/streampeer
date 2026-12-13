@@ -5,10 +5,12 @@ import {
   createNatDiagnosticsMonitor,
 } from "./p2p/diagnostics";
 import {
+  DEFAULT_RAM_LIMIT_MIB,
   type StreamPlayerController,
   createStreamPlayer,
 } from "./player/streamPlayer";
 import { inspectLocationHash } from "./ui/inviteState";
+import { type SwarmDrawerController, createSwarmDrawer } from "./ui/swarmDrawer";
 import { type SwarmHudController, createSwarmHud } from "./ui/swarmHud";
 import { type UnlockViewController, createUnlockView } from "./ui/unlockView";
 
@@ -17,8 +19,10 @@ let activePlayer: StreamPlayerController | null = null;
 let activeNatMonitor: NatDiagnosticsMonitor | null = null;
 let view: UnlockViewController | null = null;
 let swarmHud: SwarmHudController | null = null;
+let swarmDrawer: SwarmDrawerController | null = null;
+let currentRamLimitMiB = DEFAULT_RAM_LIMIT_MIB;
 
-function wipeActiveSession(): void {
+function stopActivePlayer(): void {
   if (activeNatMonitor) {
     activeNatMonitor.destroy();
     activeNatMonitor = null;
@@ -29,6 +33,17 @@ function wipeActiveSession(): void {
     activePlayer = null;
   }
 
+  if (view) {
+    const video = view.getVideoElement();
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
+}
+
+function wipeActiveSession(): void {
+  stopActivePlayer();
+
   if (activeInvite) {
     activeInvite.keys.inviteKey.fill(0);
     activeInvite.keys.hlsMediaKey.fill(0);
@@ -37,33 +52,33 @@ function wipeActiveSession(): void {
   }
 
   swarmHud?.reset();
+  swarmDrawer?.reset();
 
   if (view) {
     view.setHudVisible(false);
-    const video = view.getVideoElement();
-    video.pause();
-    video.removeAttribute("src");
-    video.load();
   }
 }
 
-function onSessionUnlocked(invite: DecryptedInvite): void {
-  wipeActiveSession();
-  activeInvite = invite;
-  if (!view) {
+function startPlayerForActiveInvite(): void {
+  if (!activeInvite || !view) {
     return;
   }
 
+  stopActivePlayer();
   view.showPlayerStage();
-  view.setPlayerStatus("Unlocked — connecting to P2P swarm...");
+  view.setPlayerStatus(
+    `Unlocked — connecting to P2P swarm (${currentRamLimitMiB} MB RAM cache)...`
+  );
 
   const videoEl = view.getVideoElement();
-  activePlayer = createStreamPlayer(videoEl, invite, {
+  activePlayer = createStreamPlayer(videoEl, activeInvite, {
+    ramLimitMiB: currentRamLimitMiB,
     onStatusChange: (status) => {
       view?.setPlayerStatus(status);
     },
     onStatsUpdate: (stats) => {
       swarmHud?.update(stats);
+      swarmDrawer?.update(stats);
       activeNatMonitor?.update(stats);
     },
     onFatalError: (message) => {
@@ -76,9 +91,16 @@ function onSessionUnlocked(invite: DecryptedInvite): void {
     () => player.getStats(),
     (warning) => {
       swarmHud?.setNatWarning(warning);
+      swarmDrawer?.setNatWarning(warning);
     }
   );
   activeNatMonitor.update(player.getStats());
+}
+
+function onSessionUnlocked(invite: DecryptedInvite): void {
+  wipeActiveSession();
+  activeInvite = invite;
+  startPlayerForActiveInvite();
 }
 
 function syncFromLocationHash(): void {
@@ -122,6 +144,16 @@ function bootstrap(): void {
   });
 
   swarmHud = createSwarmHud(view.getSwarmHudSlot());
+  swarmDrawer = createSwarmDrawer(view.getSwarmDrawerSlot(), {
+    initialRamLimitMiB: currentRamLimitMiB,
+    getShareUrl: () => window.location.href,
+    onApplyRamLimit: (ramLimitMiB) => {
+      currentRamLimitMiB = ramLimitMiB;
+      if (activeInvite) {
+        startPlayerForActiveInvite();
+      }
+    },
+  });
 
   window.addEventListener("hashchange", () => {
     wipeActiveSession();
