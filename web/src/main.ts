@@ -5,11 +5,13 @@ import {
   createStreamPlayer,
 } from "./player/streamPlayer";
 import { inspectLocationHash } from "./ui/inviteState";
+import { type SwarmHudController, createSwarmHud } from "./ui/swarmHud";
 import { type UnlockViewController, createUnlockView } from "./ui/unlockView";
 
 let activeInvite: DecryptedInvite | null = null;
 let activePlayer: StreamPlayerController | null = null;
 let view: UnlockViewController | null = null;
+let swarmHud: SwarmHudController | null = null;
 
 function wipeActiveSession(): void {
   if (activePlayer) {
@@ -24,7 +26,10 @@ function wipeActiveSession(): void {
     activeInvite = null;
   }
 
+  swarmHud?.reset();
+
   if (view) {
+    view.setHudVisible(false);
     const video = view.getVideoElement();
     video.pause();
     video.removeAttribute("src");
@@ -46,6 +51,9 @@ function onSessionUnlocked(invite: DecryptedInvite): void {
   activePlayer = createStreamPlayer(videoEl, invite, {
     onStatusChange: (status) => {
       view?.setPlayerStatus(status);
+    },
+    onStatsUpdate: (stats) => {
+      swarmHud?.update(stats);
     },
     onFatalError: (message) => {
       view?.setPlayerStatus(message);
@@ -92,6 +100,8 @@ function bootstrap(): void {
       }
     },
   });
+
+  swarmHud = createSwarmHud(view.getSwarmHudSlot());
 
   window.addEventListener("hashchange", () => {
     wipeActiveSession();

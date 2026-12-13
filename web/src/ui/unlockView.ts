@@ -189,6 +189,7 @@ export function createUnlockView(
               id="hud-toggle-btn"
               type="button"
               aria-pressed="false"
+              aria-controls="swarm-hud-slot"
               class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 aria-pressed:border-emerald-500/50 aria-pressed:bg-emerald-500/15 aria-pressed:text-emerald-200 cursor-pointer"
             >
               Swarm HUD
