@@ -91,4 +91,24 @@ Using `ikm = masterKey` (32 bytes) and `salt = salt` (16 bytes), derive three in
 
 ## 5. Canonical Cross-Language Test Vectors
 
-> **Note:** Canonical cross-language test vectors (fixed passphrase, salt, IV, origin URL, derived keys, and exact `#fragment` Base64URL output) will be generated and verified across TypeScript and Go in **Issue #2** (`M1`).
+Both `host/internal/crypto/crypto_test.go` and `web/src/crypto.test.ts` assert bit-for-bit equality against the following vectors:
+
+### Vector 1 (ASCII)
+- **Passphrase:** `correct-horse-battery-staple`
+- **Salt (hex):** `000102030405060708090a0b0c0d0e0f`
+- **IV (hex):** `a0a1a2a3a4a5a6a7a8a9aaab`
+- **Origin URL:** `https://demo-stream.trycloudflare.com/stream.m3u8`
+- **Derived `invite-key` (hex):** `51ae3e7b36a7fa72fe30ff5da6df8eb724c12418698c8e9ba32cd5a3e360ef51`
+- **Derived `hls-media-key` (hex):** `b2c077675cfe90606f673a18bba78188`
+- **Derived `swarm-id` (hex):** `358e56093ad8fddfabd4b998c45d66f23e24de5505bacd2654f942ad226e35b2`
+- **Invite `#fragment`:** `AQABAgMEBQYHCAkKCwwNDg-goaKjpKWmp6ipqqvteOHNZMVlYlkVCbazymz8BgyWb9BdY1mC87KB4qpc4KKcv5Lha9oyVW8QGfzEYaCnHQGRbD-mDCThi6XWRZ60UA`
+
+### Vector 2 (Unicode)
+- **Passphrase:** `s3cr3t-p@ss-🚀-日本語`
+- **Salt (hex):** `f0e1d2c3b4a5968778695a4b3c2d1e0f`
+- **IV (hex):** `112233445566778899aabbcc`
+- **Origin URL:** `https://origin.example.org:8443/live/stream.m3u8`
+- **Derived `invite-key` (hex):** `6c0b814bc5fb31742cfe29a4f7096e7542b64d769bebfb6c6521319038316bde`
+- **Derived `hls-media-key` (hex):** `2fbe5d44742323016ceec016d3cbcba7`
+- **Derived `swarm-id` (hex):** `58c9340e8e1890432bc708883a84f981e2ab32c5c4e07c3c55c24bd18e84bae3`
+- **Invite `#fragment`:** `AfDh0sO0pZaHeGlaSzwtHg8RIjNEVWZ3iJmqu8wz7wmwAaFQF1H-4RFJQWtjsVgs0LxAvGS0S5KQ9AGCDq0kLSFwS-n1L4d0hPuzL7H-xs_Q5XmSk9fEuEr7ODqp`
