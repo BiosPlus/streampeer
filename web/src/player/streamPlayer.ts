@@ -554,6 +554,10 @@ export function createStreamPlayer(
     liveSyncDurationCount: LIVE_SYNC_DURATION_COUNT,
     liveMaxLatencyDurationCount: LIVE_MAX_LATENCY_DURATION_COUNT,
     backBufferLength: DEFAULT_BACK_BUFFER_SEC,
+    // When rewinding to an older piece, keep buffering forward all the way to
+    // the live edge so all newer pieces are fetched and seeded to peers.
+    maxBufferLength: DEFAULT_BACK_BUFFER_SEC,
+    maxMaxBufferLength: DEFAULT_BACK_BUFFER_SEC,
   };
 
   const hls = new Hls(hlsConfig);
