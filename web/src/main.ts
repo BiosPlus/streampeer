@@ -1,12 +1,22 @@
 import "./style.css";
 import { type DecryptedInvite, decryptInvite } from "./crypto";
+import {
+  type StreamPlayerController,
+  createStreamPlayer,
+} from "./player/streamPlayer";
 import { inspectLocationHash } from "./ui/inviteState";
 import { type UnlockViewController, createUnlockView } from "./ui/unlockView";
 
 let activeInvite: DecryptedInvite | null = null;
+let activePlayer: StreamPlayerController | null = null;
 let view: UnlockViewController | null = null;
 
-function wipeActiveInvite(): void {
+function wipeActiveSession(): void {
+  if (activePlayer) {
+    activePlayer.destroy();
+    activePlayer = null;
+  }
+
   if (activeInvite) {
     activeInvite.keys.inviteKey.fill(0);
     activeInvite.keys.hlsMediaKey.fill(0);
@@ -22,17 +32,25 @@ function wipeActiveInvite(): void {
   }
 }
 
-/**
- * Invoked once the invite fragment is decrypted in memory.
- * Issue #4 will attach the HLS.js + p2p-media-loader v5 player here.
- */
 function onSessionUnlocked(invite: DecryptedInvite): void {
+  wipeActiveSession();
   activeInvite = invite;
   if (!view) {
     return;
   }
+
   view.showPlayerStage();
-  view.setPlayerStatus("Unlocked — initializing P2P player...");
+  view.setPlayerStatus("Unlocked — connecting to P2P swarm...");
+
+  const videoEl = view.getVideoElement();
+  activePlayer = createStreamPlayer(videoEl, invite, {
+    onStatusChange: (status) => {
+      view?.setPlayerStatus(status);
+    },
+    onFatalError: (message) => {
+      view?.setPlayerStatus(message);
+    },
+  });
 }
 
 function syncFromLocationHash(): void {
@@ -61,10 +79,10 @@ function bootstrap(): void {
       onSessionUnlocked(invite);
     },
     onLock: () => {
-      wipeActiveInvite();
+      wipeActiveSession();
     },
     onUseDifferentInvite: () => {
-      wipeActiveInvite();
+      wipeActiveSession();
       if (window.location.hash) {
         window.history.replaceState(
           null,
@@ -76,12 +94,12 @@ function bootstrap(): void {
   });
 
   window.addEventListener("hashchange", () => {
-    wipeActiveInvite();
+    wipeActiveSession();
     syncFromLocationHash();
   });
 
   window.addEventListener("pagehide", () => {
-    wipeActiveInvite();
+    wipeActiveSession();
   });
 
   syncFromLocationHash();
