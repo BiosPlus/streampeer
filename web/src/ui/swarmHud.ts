@@ -37,6 +37,18 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(decimals)} ${BYTE_UNITS[unitIndex]}`;
 }
 
+export function formatSpeed(bytesPerSec: number): string {
+  return `${formatBytes(bytesPerSec)}/s`;
+}
+
+export function formatDurationSec(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem === 0 ? `${m}m` : `${m}m ${rem}s`;
+}
+
 export function formatShareRatio(ratio: number): string {
   if (ratio === Infinity) {
     return "∞";
@@ -102,6 +114,10 @@ function createEmptyStats(nowMs: number = Date.now()): SwarmStatsSnapshot {
     pieces: [],
     ramLimitMiB: 512,
     cachedBytesApprox: 0,
+    downloadBps: 0,
+    uploadBps: 0,
+    pieceHistorySec: 0,
+    speedHistory: [],
   };
 }
 

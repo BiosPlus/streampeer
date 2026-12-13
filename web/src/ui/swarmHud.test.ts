@@ -26,6 +26,10 @@ function makeStats(
     pieces: [],
     ramLimitMiB: 512,
     cachedBytesApprox: 0,
+    downloadBps: 0,
+    uploadBps: 0,
+    pieceHistorySec: 0,
+    speedHistory: [],
     ...overrides,
   };
 }

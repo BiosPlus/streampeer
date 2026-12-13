@@ -28,6 +28,14 @@ export interface SegmentPiece {
   id: number;
   status: PieceStatus;
   bytesLength: number;
+  durationSec: number;
+}
+
+export interface TelemetrySample {
+  timestampMs: number;
+  downloadBps: number;
+  uploadBps: number;
+  pieceHistorySec: number;
 }
 
 export interface SwarmLogEntry {
@@ -52,6 +60,10 @@ export interface SwarmStatsSnapshot {
   pieces: readonly SegmentPiece[];
   ramLimitMiB: number;
   cachedBytesApprox: number;
+  downloadBps: number;
+  uploadBps: number;
+  pieceHistorySec: number;
+  speedHistory: readonly TelemetrySample[];
 }
 
 export interface StreamPlayerCallbacks {
@@ -104,6 +116,10 @@ export function computeSwarmSnapshot(
     pieces?: readonly SegmentPiece[];
     ramLimitMiB?: number;
     cachedBytesApprox?: number;
+    downloadBps?: number;
+    uploadBps?: number;
+    pieceHistorySec?: number;
+    speedHistory?: readonly TelemetrySample[];
   }
 ): SwarmStatsSnapshot {
   const totalDownloaded = bytesDownloadedP2P + bytesDownloadedHttp;
@@ -128,6 +144,10 @@ export function computeSwarmSnapshot(
     pieces: diagnostics?.pieces ?? [],
     ramLimitMiB: diagnostics?.ramLimitMiB ?? DEFAULT_RAM_LIMIT_MIB,
     cachedBytesApprox: diagnostics?.cachedBytesApprox ?? 0,
+    downloadBps: diagnostics?.downloadBps ?? 0,
+    uploadBps: diagnostics?.uploadBps ?? 0,
+    pieceHistorySec: diagnostics?.pieceHistorySec ?? 0,
+    speedHistory: diagnostics?.speedHistory ?? [],
   };
 }
 
@@ -165,16 +185,26 @@ export function createStreamPlayer(
   const connectedPeerIds = new Set<string>();
   const recentEvents: SwarmLogEntry[] = [];
   const pieceMap = new Map<number, SegmentPiece>();
+  const speedHistory: TelemetrySample[] = [];
   let chokedPeers = 0;
   let bytesDownloadedP2P = 0;
   let bytesDownloadedHttp = 0;
   let bytesUploaded = 0;
+  let prevSampleDownloaded = 0;
+  let prevSampleUploaded = 0;
+  let currentDownloadBps = 0;
+  let currentUploadBps = 0;
   let infoHash: string | null = null;
   let trackerErrors = 0;
   let peerConnectErrors = 0;
   let destroyed = false;
 
-  const upsertPiece = (id: number, status: PieceStatus, bytesLength: number) => {
+  const upsertPiece = (
+    id: number,
+    status: PieceStatus,
+    bytesLength: number,
+    durationSec: number
+  ) => {
     const existing = pieceMap.get(id);
     // Preserve loaded status if a late start/abort event arrives
     if (
@@ -184,7 +214,13 @@ export function createStreamPlayer(
     ) {
       return;
     }
-    pieceMap.set(id, { id, status, bytesLength: bytesLength || existing?.bytesLength || 0 });
+    const dur = durationSec > 0 ? durationSec : existing?.durationSec ?? 2;
+    pieceMap.set(id, {
+      id,
+      status,
+      bytesLength: bytesLength || existing?.bytesLength || 0,
+      durationSec: dur,
+    });
     if (pieceMap.size > MAX_TRACKED_PIECES) {
       const oldestKey = Math.min(...pieceMap.keys());
       pieceMap.delete(oldestKey);
@@ -193,6 +229,16 @@ export function createStreamPlayer(
 
   const getSortedPieces = (): SegmentPiece[] =>
     Array.from(pieceMap.values()).sort((a, b) => a.id - b.id);
+
+  const computePieceHistorySec = (pieces: readonly SegmentPiece[]): number => {
+    let total = 0;
+    for (const p of pieces) {
+      if (p.status === "p2p" || p.status === "http") {
+        total += p.durationSec;
+      }
+    }
+    return Math.round(total);
+  };
 
   const pushEvent = (level: SwarmLogEntry["level"], message: string) => {
     recentEvents.push({ time: formatLogTime(), level, message });
@@ -204,6 +250,7 @@ export function createStreamPlayer(
   const getStats = (): SwarmStatsSnapshot => {
     const pieces = getSortedPieces();
     const rawDownloaded = bytesDownloadedP2P + bytesDownloadedHttp;
+    const pieceHistorySec = computePieceHistorySec(pieces);
     return computeSwarmSnapshot(
       connectedPeerIds.size,
       chokedPeers,
@@ -219,6 +266,10 @@ export function createStreamPlayer(
         pieces,
         ramLimitMiB,
         cachedBytesApprox: Math.min(rawDownloaded, ramLimitBytes),
+        downloadBps: currentDownloadBps,
+        uploadBps: currentUploadBps,
+        pieceHistorySec,
+        speedHistory: [...speedHistory],
       }
     );
   };
@@ -228,6 +279,29 @@ export function createStreamPlayer(
       callbacks.onStatsUpdate?.(getStats());
     }
   };
+
+  const sampleTimer = setInterval(() => {
+    if (destroyed) return;
+    const totalDl = bytesDownloadedP2P + bytesDownloadedHttp;
+    const deltaDl = Math.max(0, totalDl - prevSampleDownloaded);
+    const deltaUl = Math.max(0, bytesUploaded - prevSampleUploaded);
+    prevSampleDownloaded = totalDl;
+    prevSampleUploaded = bytesUploaded;
+    currentDownloadBps = deltaDl;
+    currentUploadBps = deltaUl;
+
+    const pieces = getSortedPieces();
+    speedHistory.push({
+      timestampMs: Date.now(),
+      downloadBps: currentDownloadBps,
+      uploadBps: currentUploadBps,
+      pieceHistorySec: computePieceHistorySec(pieces),
+    });
+    if (speedHistory.length > 900) {
+      speedHistory.shift();
+    }
+    emitStats();
+  }, 1000);
 
   const p2pEngine = new HlsJsP2PEngine({
     core: buildCoreP2PConfig(invite.keys.swarmId, ramLimitMiB),
@@ -247,17 +321,20 @@ export function createStreamPlayer(
   });
 
   p2pEngine.addEventListener("onSegmentStart", ({ segment }) => {
-    upsertPiece(segment.externalId, "loading", 0);
+    const dur = Math.max(0, segment.endTime - segment.startTime) || 2;
+    upsertPiece(segment.externalId, "loading", 0, dur);
     emitStats();
   });
 
   p2pEngine.addEventListener("onSegmentLoaded", ({ segment, downloadSource, bytesLength }) => {
-    upsertPiece(segment.externalId, downloadSource, bytesLength);
+    const dur = Math.max(0, segment.endTime - segment.startTime) || 2;
+    upsertPiece(segment.externalId, downloadSource, bytesLength, dur);
     emitStats();
   });
 
   p2pEngine.addEventListener("onSegmentError", ({ segment }) => {
-    upsertPiece(segment.externalId, "error", 0);
+    const dur = Math.max(0, segment.endTime - segment.startTime) || 2;
+    upsertPiece(segment.externalId, "error", 0, dur);
     emitStats();
   });
 
@@ -399,6 +476,7 @@ export function createStreamPlayer(
         return;
       }
       destroyed = true;
+      clearInterval(sampleTimer);
       connectedPeerIds.clear();
       try {
         choking.destroy();
