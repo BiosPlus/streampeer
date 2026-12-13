@@ -120,18 +120,25 @@ export function extractSegmentSequenceFromUrl(segmentUrl: string): number | null
 export function shouldBlockOldOriginHttpRequest(
   segmentUrl: string,
   latestSegmentId: number | null,
-  maxAgeSegments: number = ORIGIN_HTTP_MAX_AGE_SEGMENTS
+  maxAgeSegments: number = ORIGIN_HTTP_MAX_AGE_SEGMENTS,
+  playlistSegmentIds?: ReadonlySet<number>
 ): boolean {
-  if (latestSegmentId === null) return false;
   const seq = extractSegmentSequenceFromUrl(segmentUrl);
   if (seq === null) return false;
+  // If the segment is actively listed in the host's current manifest, allow
+  // HTTP fallback when no P2P peer has it yet so one peer can seed it.
+  if (playlistSegmentIds && playlistSegmentIds.size > 0) {
+    return !playlistSegmentIds.has(seq);
+  }
+  if (latestSegmentId === null) return false;
   return latestSegmentId - seq > maxAgeSegments;
 }
 
 export function buildCoreP2PConfig(
   swarmId: string,
   ramLimitMiB: number = DEFAULT_RAM_LIMIT_MIB,
-  getLatestSegmentId?: () => number | null
+  getLatestSegmentId?: () => number | null,
+  getPlaylistSegmentIds?: () => ReadonlySet<number>
 ) {
   return {
     swarmId,
@@ -142,8 +149,15 @@ export function buildCoreP2PConfig(
     ...(getLatestSegmentId
       ? {
           httpRequestSetup: async (segmentUrl: string) => {
-            if (shouldBlockOldOriginHttpRequest(segmentUrl, getLatestSegmentId())) {
-              throw new Error("Segment exceeds origin HTTP age cutoff; P2P peers only.");
+            if (
+              shouldBlockOldOriginHttpRequest(
+                segmentUrl,
+                getLatestSegmentId(),
+                ORIGIN_HTTP_MAX_AGE_SEGMENTS,
+                getPlaylistSegmentIds?.()
+              )
+            ) {
+              throw new Error("Segment evicted from host playlist; P2P peers only.");
             }
             return undefined;
           },
@@ -240,6 +254,7 @@ export function createStreamPlayer(
   const connectedPeerIds = new Set<string>();
   const recentEvents: SwarmLogEntry[] = [];
   const pieceMap = new Map<number, SegmentPiece>();
+  let playlistSegmentIds = new Set<number>();
   const speedHistory: TelemetrySample[] = [];
   let chokedPeers = 0;
   let bytesDownloadedP2P = 0;
@@ -412,7 +427,12 @@ export function createStreamPlayer(
   }, 1000);
 
   const p2pEngine = new HlsJsP2PEngine({
-    core: buildCoreP2PConfig(invite.keys.swarmId, ramLimitMiB, () => latestSegmentId),
+    core: buildCoreP2PConfig(
+      invite.keys.swarmId,
+      ramLimitMiB,
+      () => latestSegmentId,
+      () => playlistSegmentIds
+    ),
   });
 
   const choking = attachChokingToEngine(p2pEngine, callbacks.chokingPolicy, {
@@ -554,11 +574,14 @@ export function createStreamPlayer(
     if (details.targetduration > 0) {
       segmentDurationSec = Math.round(details.targetduration);
     }
+    const nextPlaylistIds = new Set<number>();
     for (const frag of details.fragments) {
       if (typeof frag.sn === "number") {
+        nextPlaylistIds.add(frag.sn);
         upsertPiece(frag.sn, "available", 0, frag.duration || segmentDurationSec);
       }
     }
+    playlistSegmentIds = nextPlaylistIds;
     emitStats();
   });
 

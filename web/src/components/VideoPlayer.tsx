@@ -230,12 +230,25 @@ export function VideoPlayer({ videoRef, stats, overlay }: VideoPlayerProps) {
     const v = videoRef.current;
     if (!v || v.seekable.length === 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const clickRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+
+    // Map click across the full 120s bar (including left black unavailable padding)
+    // onto the actual seekable range so clicking grey pieces lands accurately and
+    // clicking black pre-stream slots clamps safely to the earliest available frame.
+    const totalSlots = stats.pieces.length;
+    const unavailableSlots = stats.pieces.filter((p) => p.status === "unavailable").length;
+    const availableStartRatio = totalSlots > 0 ? unavailableSlots / totalSlots : 0;
+    const availableSpanRatio = Math.max(0.01, 1 - availableStartRatio);
+    const seekRatio = Math.max(
+      0,
+      Math.min(1, (clickRatio - availableStartRatio) / availableSpanRatio)
+    );
+
     const rawStart = v.seekable.start(0);
     const end = v.seekable.end(v.seekable.length - 1);
     const span = Math.max(0, Math.min(DEFAULT_BACK_BUFFER_SEC, end - rawStart));
     const clampedStart = Math.max(rawStart, end - span);
-    v.currentTime = clampedStart + ratio * span;
+    v.currentTime = clampedStart + seekRatio * span;
     resetIdleTimer();
   };
 
