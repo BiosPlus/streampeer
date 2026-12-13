@@ -228,11 +228,32 @@ fn build_dual_video_format(opts: &YtdlpOptions) -> String {
             return f.to_string();
         }
     }
+    let is_copy = opts.bitrate == "copy";
     if let Some(h) = quality_max_height(&opts.quality) {
-        // Prefer WebM/Matroska (byte-0 EBML header, zero seek/moov stall on pipes), then MP4
-        format!("bv*[height<={h}][ext=webm]/bv*[height<={h}][ext=mp4]/bv*[height<={h}]/b[height<={h}]/b")
+        if is_copy {
+            // MPEG-TS HLS + hls.js requires H.264 (avc1) when stream-copying (-c copy)
+            format!(
+                "bv*[vcodec^=avc1][height<={h}][protocol^=m3u8]/bv*[vcodec^=avc1][height<={h}]/b[vcodec^=avc1][height<={h}]/b[height<={h}]/b"
+            )
+        } else {
+            // Transcoding to libx264: prefer WebM/Matroska (byte-0 EBML header, zero seek stall)
+            format!(
+                "bv*[height<={h}][ext=webm]/bv*[height<={h}][ext=mp4]/bv*[height<={h}]/b[height<={h}]/b"
+            )
+        }
+    } else if is_copy {
+        "bv*[vcodec^=avc1][protocol^=m3u8]/bv*[vcodec^=avc1]/b[vcodec^=avc1]/b".to_string()
     } else {
         "bv*[ext=webm]/bv*[ext=mp4]/bv*/b".to_string()
+    }
+}
+
+fn build_dual_audio_format(opts: &YtdlpOptions) -> String {
+    if opts.bitrate == "copy" {
+        // MPEG-TS HLS + hls.js requires AAC (mp4a) when stream-copying (-c copy)
+        "ba[acodec^=mp4a][protocol^=m3u8]/ba[acodec^=mp4a]/ba[ext=m4a]/ba".to_string()
+    } else {
+        "ba[ext=webm]/ba[ext=m4a]/ba".to_string()
     }
 }
 
@@ -414,7 +435,7 @@ pub async fn spawn_ytdlp_pipeline(
         }
         "dual-pipe" => {
             let vid_fmt = build_dual_video_format(opts);
-            let aud_fmt = "ba[ext=webm]/ba[ext=m4a]/ba".to_string();
+            let aud_fmt = build_dual_audio_format(opts);
 
             let _ = log_tx.send(LogEvent::now(
                 "yt-dlp",
