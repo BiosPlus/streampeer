@@ -13,6 +13,7 @@ import {
   BarChart3,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Loader2,
   Play,
@@ -81,6 +82,67 @@ const TABS: ReadonlyArray<{
 ];
 
 const MAX_LOG_ENTRIES = 1000;
+const TUNNEL_COOLDOWN_SECS = 180;
+
+interface ErrorGuidance {
+  title: string;
+  advice: string;
+  isTunnelRateLimit?: boolean;
+}
+
+function getErrorGuidance(rawMessage: string): ErrorGuidance {
+  const lower = rawMessage.toLowerCase();
+  if (
+    lower.includes("429") ||
+    lower.includes("tunnelstore") ||
+    lower.includes("rate-limited")
+  ) {
+    return {
+      title: "Cloudflare Quick Tunnel is temporarily rate-limited (HTTP 429).",
+      advice:
+        "Don't retry Quick Tunnel immediately — repeated attempts reset Cloudflare's 2–5 minute cooldown. Wait for the timer below, or switch Egress to Custom URL (local or Named Cloudflare Tunnel).",
+      isTunnelRateLimit: true,
+    };
+  }
+  if (lower.includes("address already in use") || lower.includes("bind http origin")) {
+    return {
+      title: "Local port is already in use.",
+      advice:
+        "Another broadcaster or service is bound to this port. Stop the other process or change the HTTP/RTMP port in the Network & Limits tab.",
+    };
+  }
+  if (lower.includes("yt-dlp") || lower.includes("sign in") || lower.includes("video unavailable")) {
+    return {
+      title: "yt-dlp could not open that media URL.",
+      advice:
+        "Make sure the link is public (not private/age-gated) and try updating yt-dlp (`yt-dlp -U`). Check the Terminal View tab for the exact yt-dlp output.",
+    };
+  }
+  if (lower.includes("getdisplaymedia") || lower.includes("screen capture")) {
+    return {
+      title: "Screen capture is unavailable or was denied.",
+      advice:
+        "On Wayland, ensure xdg-desktop-portal and PipeWire are running and allow screen sharing when prompted — or use Pipe-In RTMP with OBS/FFmpeg.",
+    };
+  }
+  if (lower.includes("failed to spawn") || lower.includes("no such file or directory")) {
+    return {
+      title: "A required CLI tool could not be launched.",
+      advice:
+        "Check the ffmpeg / cloudflared / yt-dlp badges in the top bar and install any missing package on your system PATH.",
+    };
+  }
+  return {
+    title: rawMessage,
+    advice: "Check the Terminal View tab for full process output (you can use Copy Logs to share it).",
+  };
+}
+
+function formatCooldown(secs: number): string {
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("broadcast");
@@ -110,6 +172,7 @@ export function App() {
   const [isBusy, setIsBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [tunnelCooldownSec, setTunnelCooldownSec] = useState(0);
 
   // Screencast capture & WebSocket/MediaRecorder pipeline state
   const [screencastStream, setScreencastStream] = useState<MediaStream | null>(null);
@@ -522,7 +585,11 @@ export function App() {
       setStats(latestStats);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setErrorBanner(`Failed to start broadcast: ${msg}`);
+      const guidance = getErrorGuidance(msg);
+      if (guidance.isTunnelRateLimit) {
+        setTunnelCooldownSec(TUNNEL_COOLDOWN_SECS);
+      }
+      setErrorBanner(msg);
       appendLog("host", "error", `Start broadcast failed: ${msg}`);
     } finally {
       setIsBusy(false);
@@ -649,6 +716,24 @@ export function App() {
     stopScreencastPipe,
   ]);
 
+  // Tick down Cloudflare Quick Tunnel 429 cooldown
+  useEffect(() => {
+    if (tunnelCooldownSec <= 0) return;
+    const id = window.setInterval(() => {
+      setTunnelCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [tunnelCooldownSec]);
+
+  const handleSwitchToLocalEgress = useCallback(() => {
+    setEgressMode("custom");
+    setPublicBaseUrl(`http://127.0.0.1:${httpPort}`);
+    setErrorBanner(null);
+  }, [httpPort]);
+
+  const quickTunnelBlocked = egressMode === "quicktunnel" && tunnelCooldownSec > 0;
+  const errorGuidance = errorBanner ? getErrorGuidance(errorBanner) : null;
+
   const handleCopyInvite = () => {
     if (!session?.inviteUrl) return;
     void navigator.clipboard?.writeText(session.inviteUrl).then(() => {
@@ -765,15 +850,24 @@ export function App() {
               <button
                 type="button"
                 onClick={() => void handleStartBroadcast()}
-                disabled={isBusy}
+                disabled={isBusy || quickTunnelBlocked}
+                title={
+                  quickTunnelBlocked
+                    ? `Cloudflare Quick Tunnel on cooldown (${formatCooldown(tunnelCooldownSec)}). Switch to Custom URL to broadcast immediately.`
+                    : undefined
+                }
                 className="inline-flex h-9 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {isBusy ? (
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : quickTunnelBlocked ? (
+                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                 ) : (
                   <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                 )}
-                Start Broadcast
+                {quickTunnelBlocked
+                  ? `Cooldown ${formatCooldown(tunnelCooldownSec)}`
+                  : "Start Broadcast"}
               </button>
             )}
           </div>
@@ -866,8 +960,35 @@ export function App() {
           </div>
         )}
 
+        {/* Cloudflare Quick Tunnel Cooldown Banner */}
+        {quickTunnelBlocked && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
+          >
+            <div className="flex items-start gap-2.5">
+              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+              <div className="space-y-0.5">
+                <p className="font-semibold text-amber-200">
+                  Cloudflare Quick Tunnel cooldown: {formatCooldown(tunnelCooldownSec)} remaining
+                </p>
+                <p className="text-[11px] text-amber-200/80">
+                  Rapid retries extend Cloudflare&apos;s HTTP 429 rate limit. Wait for the timer or switch to Custom URL for immediate local/named-tunnel testing.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleSwitchToLocalEgress}
+              className="shrink-0 rounded-md border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-500/30"
+            >
+              Use Local URL (127.0.0.1:{httpPort})
+            </button>
+          </div>
+        )}
+
         {/* Error Alert Banner */}
-        {errorBanner && (
+        {errorBanner && errorGuidance && !(quickTunnelBlocked && errorGuidance.isTunnelRateLimit) && (
           <div
             role="alert"
             className="flex items-start justify-between gap-3 rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-200"
@@ -877,7 +998,10 @@ export function App() {
                 className="mt-0.5 h-4 w-4 shrink-0 text-red-400"
                 aria-hidden="true"
               />
-              <span>{errorBanner}</span>
+              <div className="space-y-1">
+                <p className="font-semibold text-red-200">{errorGuidance.title}</p>
+                <p className="text-[11px] text-red-200/80">{errorGuidance.advice}</p>
+              </div>
             </div>
             <button
               type="button"
