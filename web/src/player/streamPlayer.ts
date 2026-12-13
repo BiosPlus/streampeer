@@ -74,13 +74,6 @@ export interface PeerTelemetryRow {
   status: "grace" | "optimistic" | "active" | "choked";
 }
 
-export interface CustomNetworkConfig {
-  announceTrackers?: string[];
-  turnUrl?: string;
-  turnUsername?: string;
-  turnCredential?: string;
-}
-
 export interface SwarmStatsSnapshot {
   connectedPeers: number;
   chokedPeers: number;
@@ -112,7 +105,6 @@ export interface StreamPlayerCallbacks {
   onFatalError?: (message: string) => void;
   chokingPolicy?: Partial<ChokingPolicyConfig>;
   ramLimitMiB?: number;
-  networkConfig?: CustomNetworkConfig;
 }
 
 export function clampRamLimitMiB(value: number): number {
@@ -149,40 +141,24 @@ export function shouldBlockOldOriginHttpRequest(
   return latestSegmentId - seq > maxAgeSegments;
 }
 
-export function buildRtcConfig(networkConfig?: CustomNetworkConfig): RTCConfiguration {
-  const iceServers: RTCIceServer[] = [
-    { urls: "stun:stun.l.google.com:19302" },
-    { urls: "stun:global.stun.twilio.com:3478" },
-  ];
-  const turnUrl = networkConfig?.turnUrl?.trim();
-  if (turnUrl) {
-    const turnServer: RTCIceServer = { urls: turnUrl };
-    if (networkConfig?.turnUsername?.trim()) {
-      turnServer.username = networkConfig.turnUsername.trim();
-    }
-    if (networkConfig?.turnCredential) {
-      turnServer.credential = networkConfig.turnCredential;
-    }
-    iceServers.push(turnServer);
-  }
-  return { iceServers };
-}
+export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [
+  { urls: "stun:stun.cloudflare.com:3478" },
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:global.stun.twilio.com:3478" },
+  { urls: "stun:stun.nextcloud.com:443" },
+];
 
 export function buildCoreP2PConfig(
   swarmId: string,
   ramLimitMiB: number = DEFAULT_RAM_LIMIT_MIB,
-  getLatestSegmentId?: () => number | null,
-  networkConfig?: CustomNetworkConfig
+  getLatestSegmentId?: () => number | null
 ) {
-  const trackers =
-    networkConfig?.announceTrackers && networkConfig.announceTrackers.length > 0
-      ? networkConfig.announceTrackers
-      : [...DEFAULT_ANNOUNCE_TRACKERS];
-
   return {
     swarmId,
-    announceTrackers: trackers,
-    rtcConfig: buildRtcConfig(networkConfig),
+    announceTrackers: [...DEFAULT_ANNOUNCE_TRACKERS],
+    rtcConfig: {
+      iceServers: [...DEFAULT_ICE_SERVERS],
+    },
     segmentMemoryStorageLimit: clampRamLimitMiB(ramLimitMiB),
     p2pDownloadTimeWindow: DEFAULT_BACK_BUFFER_SEC,
     // 10s chunks (~1.5-2.5 MB) need more headroom over WebRTC than 2s chunks.
@@ -492,12 +468,7 @@ export function createStreamPlayer(
   }, 1000);
 
   const p2pEngine = new HlsJsP2PEngine({
-    core: buildCoreP2PConfig(
-      invite.keys.swarmId,
-      ramLimitMiB,
-      () => latestSegmentId,
-      callbacks.networkConfig
-    ),
+    core: buildCoreP2PConfig(invite.keys.swarmId, ramLimitMiB, () => latestSegmentId),
   });
 
   const choking = attachChokingToEngine(p2pEngine, callbacks.chokingPolicy, {

@@ -6,7 +6,6 @@ import {
   Check,
   ChevronRight,
   Copy,
-  Globe,
   HardDrive,
   Link2,
   Terminal,
@@ -24,11 +23,9 @@ import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  DEFAULT_ANNOUNCE_TRACKERS,
   MAX_RAM_LIMIT_MIB,
   MIN_RAM_LIMIT_MIB,
   clampRamLimitMiB,
-  type CustomNetworkConfig,
   type PeerTelemetryRow,
   type SwarmStatsSnapshot,
 } from "@/player/streamPlayer";
@@ -49,9 +46,7 @@ interface SwarmBottomPanelProps {
   natWarning: string | null;
   shareUrl: string;
   ramLimitMiB: number;
-  networkConfig: CustomNetworkConfig;
   onApplyRamLimit: (ramLimitMiB: number) => void;
-  onApplyNetworkConfig: (config: CustomNetworkConfig) => void;
 }
 
 const PEER_STATUS_BADGE: Record<
@@ -69,28 +64,11 @@ export function SwarmBottomPanel({
   natWarning,
   shareUrl,
   ramLimitMiB,
-  networkConfig,
   onApplyRamLimit,
-  onApplyNetworkConfig,
 }: SwarmBottomPanelProps) {
   const [open, setOpen] = useState(true);
   const [draftRamMiB, setDraftRamMiB] = useState<number>(ramLimitMiB);
   const [copied, setCopied] = useState(false);
-
-  const [trackersText, setTrackersText] = useState<string>(() =>
-    (networkConfig.announceTrackers?.length
-      ? networkConfig.announceTrackers
-      : [...DEFAULT_ANNOUNCE_TRACKERS]
-    ).join("\n")
-  );
-  const [turnUrl, setTurnUrl] = useState<string>(networkConfig.turnUrl ?? "");
-  const [turnUsername, setTurnUsername] = useState<string>(
-    networkConfig.turnUsername ?? ""
-  );
-  const [turnCredential, setTurnCredential] = useState<string>(
-    networkConfig.turnCredential ?? ""
-  );
-  const [networkApplied, setNetworkApplied] = useState(false);
 
   const totalDl = stats.bytesDownloadedP2P + stats.bytesDownloadedHttp;
   const p2pPct = totalDl > 0 ? Math.min(100, Math.max(0, stats.p2pRatioPercent)) : 0;
@@ -116,22 +94,6 @@ export function SwarmBottomPanel({
     if (clamped !== ramLimitMiB) {
       onApplyRamLimit(clamped);
     }
-  };
-
-  const handleApplyNetwork = () => {
-    const parsedTrackers = trackersText
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith("wss://") || line.startsWith("ws://"));
-    onApplyNetworkConfig({
-      announceTrackers:
-        parsedTrackers.length > 0 ? parsedTrackers : [...DEFAULT_ANNOUNCE_TRACKERS],
-      turnUrl: turnUrl.trim() || undefined,
-      turnUsername: turnUsername.trim() || undefined,
-      turnCredential: turnCredential || undefined,
-    });
-    setNetworkApplied(true);
-    setTimeout(() => setNetworkApplied(false), 2000);
   };
 
   return (
@@ -489,90 +451,6 @@ export function SwarmBottomPanel({
                         {mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`}
                       </Button>
                     ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Custom STUN/TURN & Tracker Settings (In-Memory Only) */}
-              <div className="space-y-3 rounded-lg border border-border bg-zinc-950/70 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                    <Globe className="h-3.5 w-3.5 text-primary" />
-                    Custom Trackers &amp; TURN Relay (Optional — In-Memory Only)
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={handleApplyNetwork}
-                    className="h-7 gap-1.5 text-xs"
-                  >
-                    {networkApplied ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        Applied
-                      </>
-                    ) : (
-                      "Apply & Reconnect"
-                    )}
-                  </Button>
-                </div>
-
-                <div className="grid gap-3 lg:grid-cols-2">
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="custom-trackers-input"
-                      className="text-[11px] font-medium text-muted-foreground"
-                    >
-                      WebTorrent WebSocket Trackers (one `wss://` URL per line)
-                    </label>
-                    <textarea
-                      id="custom-trackers-input"
-                      rows={3}
-                      value={trackersText}
-                      onChange={(e) => setTrackersText(e.target.value)}
-                      className="w-full rounded-md border border-input bg-transparent px-3 py-1.5 font-mono text-xs text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="custom-turn-url"
-                        className="text-[11px] font-medium text-muted-foreground"
-                      >
-                        TURN / STUN URL (for strict cellular CGNAT)
-                      </label>
-                      <Input
-                        id="custom-turn-url"
-                        type="text"
-                        autoComplete="off"
-                        placeholder="turns:turn.cloudflare.com:5349?transport=tcp"
-                        value={turnUrl}
-                        onChange={(e) => setTurnUrl(e.target.value)}
-                        className="h-8 font-mono text-xs"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <Input
-                        type="text"
-                        autoComplete="off"
-                        placeholder="TURN username"
-                        aria-label="TURN username"
-                        value={turnUsername}
-                        onChange={(e) => setTurnUsername(e.target.value)}
-                        className="h-8 font-mono text-xs"
-                      />
-                      <Input
-                        type="password"
-                        autoComplete="off"
-                        placeholder="TURN credential"
-                        aria-label="TURN credential"
-                        value={turnCredential}
-                        onChange={(e) => setTurnCredential(e.target.value)}
-                        className="h-8 font-mono text-xs"
-                      />
-                    </div>
                   </div>
                 </div>
               </div>

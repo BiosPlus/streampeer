@@ -40,7 +40,6 @@ import {
 } from "@/p2p/diagnostics";
 import {
   DEFAULT_RAM_LIMIT_MIB,
-  type CustomNetworkConfig,
   type StreamPlayerController,
   type SwarmStatsSnapshot,
   computeSwarmSnapshot,
@@ -69,7 +68,6 @@ export function App() {
   const [playerStatus, setPlayerStatus] = useState("Locked");
   const [theaterMode, setTheaterMode] = useState(false);
   const [ramLimitMiB, setRamLimitMiB] = useState<number>(DEFAULT_RAM_LIMIT_MIB);
-  const [networkConfig, setNetworkConfig] = useState<CustomNetworkConfig>({});
   const [stats, setStats] = useState<SwarmStatsSnapshot>(() =>
     createInitialStats(DEFAULT_RAM_LIMIT_MIB)
   );
@@ -110,11 +108,7 @@ export function App() {
   }, [stopPlayerOnly]);
 
   const mountPlayer = useCallback(
-    (
-      invite: DecryptedInvite,
-      nextRamMiB: number,
-      nextNetwork: CustomNetworkConfig
-    ) => {
+    (invite: DecryptedInvite, nextRamMiB: number) => {
       const videoEl = videoRef.current;
       if (!videoEl) return;
 
@@ -123,7 +117,6 @@ export function App() {
 
       const controller = createStreamPlayer(videoEl, invite, {
         ramLimitMiB: nextRamMiB,
-        networkConfig: nextNetwork,
         onStatusChange: (status) => setPlayerStatus(status),
         onStatsUpdate: (nextStats) => {
           setStats(nextStats);
@@ -146,9 +139,9 @@ export function App() {
   // Mount player once player stage is visible and video element is attached
   useEffect(() => {
     if (viewMode === "player" && activeInviteRef.current && videoRef.current) {
-      mountPlayer(activeInviteRef.current, ramLimitMiB, networkConfig);
+      mountPlayer(activeInviteRef.current, ramLimitMiB);
     }
-  }, [viewMode, ramLimitMiB, networkConfig, mountPlayer]);
+  }, [viewMode, ramLimitMiB, mountPlayer]);
 
   const syncFromLocationHash = useCallback(() => {
     const inspected = inspectLocationHash(window.location.hash);
@@ -412,9 +405,7 @@ export function App() {
             natWarning={natWarning}
             shareUrl={window.location.href}
             ramLimitMiB={ramLimitMiB}
-            networkConfig={networkConfig}
             onApplyRamLimit={handleApplyRamLimit}
-            onApplyNetworkConfig={setNetworkConfig}
           />
         </main>
       )}
