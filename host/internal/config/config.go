@@ -18,8 +18,8 @@ const (
 	DefaultHTTPListen             = "127.0.0.1:8080"
 	DefaultHLSDir                 = "/dev/shm/streampeer"
 	DefaultViewerBaseURL          = "https://streampeer.pages.dev"
-	DefaultRateLimitSegmentsPerMn = 12
-	DefaultRateLimitBurst         = 4
+	DefaultRateLimitSegmentsPerMn = 24
+	DefaultRateLimitBurst         = 6
 	DefaultHLSSegmentTimeSec      = 10
 	DefaultHLSListSize            = 12
 	DefaultFFmpegBin              = "ffmpeg"

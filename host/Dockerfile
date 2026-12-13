@@ -29,8 +29,8 @@ ENV RTMP_LISTEN="127.0.0.1:1935" \
     HLS_DIR="/dev/shm/streampeer" \
     VIEWER_BASE_URL="https://streampeer.pages.dev" \
     EGRESS_MODE="quicktunnel" \
-    RATE_LIMIT_SEGMENTS_PER_MIN="12" \
-    RATE_LIMIT_BURST="4" \
+    RATE_LIMIT_SEGMENTS_PER_MIN="24" \
+    RATE_LIMIT_BURST="6" \
     HLS_SEGMENT_TIME="10" \
     HLS_LIST_SIZE="12"
 

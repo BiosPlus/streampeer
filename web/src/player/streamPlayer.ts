@@ -145,7 +145,7 @@ export function buildCoreP2PConfig(
     announceTrackers: [...DEFAULT_ANNOUNCE_TRACKERS],
     segmentMemoryStorageLimit: clampRamLimitMiB(ramLimitMiB),
     p2pDownloadTimeWindow: DEFAULT_BACK_BUFFER_SEC,
-    httpErrorRetries: 1,
+    httpErrorRetries: 3,
     ...(getLatestSegmentId
       ? {
           httpRequestSetup: async (segmentUrl: string) => {
