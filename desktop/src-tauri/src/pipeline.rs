@@ -96,18 +96,23 @@ pub fn binary_exists(name: &str) -> bool {
 /// and resolves the assigned `https://*.trycloudflare.com` URL.
 pub async fn start_cloudflared_tunnel(
     http_port: u16,
+    proxy_url: Option<&str>,
     log_tx: mpsc::UnboundedSender<LogEvent>,
 ) -> Result<(String, Child), String> {
-    let mut child = Command::new("cloudflared")
-        .args([
-            "tunnel",
-            "--no-autoupdate",
-            "--url",
-            &format!("http://127.0.0.1:{http_port}"),
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
+    let mut cmd = Command::new("cloudflared");
+    cmd.args([
+        "tunnel",
+        "--no-autoupdate",
+        "--url",
+        &format!("http://127.0.0.1:{http_port}"),
+    ])
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+    if let Some(p) = proxy_url {
+        cmd.env("HTTPS_PROXY", p).env("ALL_PROXY", p);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn cloudflared: {e}"))?;
 
@@ -166,6 +171,7 @@ pub struct YtdlpOptions {
     pub pipe_mode: String,     // "dual-pipe" | "single-pipe" | "direct-url"
     pub bitrate: String,       // "copy" | "1000k" | "2000k" | "3500k" | "5000k" | "8000k"
     pub extra_args: Option<String>,
+    pub proxy_url: Option<String>,
 }
 
 fn split_shell_args(raw: &str) -> Vec<String> {
@@ -266,6 +272,10 @@ fn append_ytdlp_common_args(args: &mut Vec<String>, opts: &YtdlpOptions) {
     if let Some(ss) = opts.start_time.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         args.push("--download-sections".into());
         args.push(format!("*{ss}-inf"));
+    }
+    if let Some(p) = opts.proxy_url.as_deref().filter(|s| !s.is_empty()) {
+        args.push("--proxy".into());
+        args.push(p.to_string());
     }
     if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         args.extend(split_shell_args(extra));

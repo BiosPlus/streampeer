@@ -19,6 +19,8 @@ import {
   Play,
   Radio,
   Settings,
+  Shield,
+  ShieldCheck,
   Sliders,
   Square,
   Terminal,
@@ -28,6 +30,7 @@ import { BroadcastSourceTab } from "@/components/BroadcastSourceTab";
 import { SettingsTab } from "@/components/SettingsTab";
 import { StatsKeysTab } from "@/components/StatsKeysTab";
 import { TerminalTab } from "@/components/TerminalTab";
+import { VpnTab } from "@/components/VpnTab";
 import type {
   BroadcastStartConfig,
   BroadcasterStats,
@@ -38,6 +41,8 @@ import type {
   SessionInfo,
   SourceMode,
   TabId,
+  VpnConnectConfig,
+  VpnStatus,
   YtdlpBitrate,
   YtdlpPipeMode,
   YtdlpQuality,
@@ -79,10 +84,21 @@ const TABS: ReadonlyArray<{
   icon: typeof Radio;
 }> = [
   { id: "broadcast", label: "Broadcast & Source", icon: Sliders },
+  { id: "vpn", label: "VPN & Killswitch", icon: Shield },
   { id: "stats", label: "Stats & Keys", icon: BarChart3 },
   { id: "terminal", label: "Terminal View", icon: Terminal },
   { id: "settings", label: "Network & Limits", icon: Settings },
 ];
+
+const INITIAL_VPN_STATUS: VpnStatus = {
+  mode: "disabled",
+  state: "disconnected",
+  killswitch: false,
+  exitIp: null,
+  interfaceName: null,
+  endpoint: null,
+  detail: null,
+};
 
 const MAX_LOG_ENTRIES = 1000;
 const TUNNEL_COOLDOWN_SECS = 180;
@@ -175,6 +191,9 @@ export function App() {
   const [hlsListSize, setHlsListSize] = useState(12);
   const [rateLimitPerMin, setRateLimitPerMin] = useState(120);
   const [rateLimitBurst, setRateLimitBurst] = useState(30);
+  const [requireVpn, setRequireVpn] = useState(false);
+  const [vpnStatus, setVpnStatus] = useState<VpnStatus>(INITIAL_VPN_STATUS);
+  const [vpnBusy, setVpnBusy] = useState(false);
 
   // UI operational state
   const [isBusy, setIsBusy] = useState(false);
@@ -583,6 +602,7 @@ export function App() {
       hlsListSize,
       rateLimitPerMin,
       rateLimitBurst,
+      requireVpn,
     };
 
     setIsBusy(true);
@@ -624,6 +644,7 @@ export function App() {
     publicBaseUrl,
     rateLimitBurst,
     rateLimitPerMin,
+    requireVpn,
     rtmpPassword,
     rtmpPort,
     rtmpUsername,
@@ -695,6 +716,7 @@ export function App() {
 
     let unlistenLog: UnlistenFn | null = null;
     let unlistenStats: UnlistenFn | null = null;
+    let unlistenVpn: UnlistenFn | null = null;
     let cancelled = false;
 
     if (isTauriRuntime()) {
@@ -703,6 +725,26 @@ export function App() {
           if (!cancelled) setStats(s);
         })
         .catch(() => {});
+
+      void invoke<VpnStatus>("get_vpn_status")
+        .then((v) => {
+          if (!cancelled) setVpnStatus(v);
+        })
+        .catch(() => {});
+
+      void listen<VpnStatus>("streampeer://vpn-status", (event) => {
+        if (cancelled) return;
+        setVpnStatus(event.payload);
+        if (event.payload.state === "killswitch_tripped") {
+          setSession((prev) => (prev ? { ...prev, running: false } : null));
+          setErrorBanner(
+            `VPN Killswitch tripped: ${event.payload.detail ?? "Broadcast terminated to prevent IP leak."}`
+          );
+        }
+      }).then((fn) => {
+        if (cancelled) fn();
+        else unlistenVpn = fn;
+      });
 
       void listen<LogEntry>("streampeer://log", (event) => {
         if (cancelled) return;
@@ -730,6 +772,7 @@ export function App() {
       cancelled = true;
       unlistenLog?.();
       unlistenStats?.();
+      unlistenVpn?.();
       stopScreencastPipe();
       releaseMediaStream();
     };
@@ -757,6 +800,43 @@ export function App() {
 
   const quickTunnelBlocked = egressMode === "quicktunnel" && tunnelCooldownSec > 0;
   const errorGuidance = errorBanner ? getErrorGuidance(errorBanner) : null;
+
+  const handleConnectVpn = useCallback(
+    async (config: VpnConnectConfig) => {
+      setVpnBusy(true);
+      setErrorBanner(null);
+      try {
+        if (!isTauriRuntime()) {
+          throw new Error("Tauri backend is required to manage VPN connections.");
+        }
+        const st = await invoke<VpnStatus>("connect_vpn", { config });
+        setVpnStatus(st);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorBanner(msg);
+        appendLog("host", "error", `[VPN] Connect failed: ${msg}`);
+      } finally {
+        setVpnBusy(false);
+      }
+    },
+    [appendLog]
+  );
+
+  const handleDisconnectVpn = useCallback(async () => {
+    setVpnBusy(true);
+    setErrorBanner(null);
+    try {
+      if (isTauriRuntime()) {
+        const st = await invoke<VpnStatus>("disconnect_vpn");
+        setVpnStatus(st);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorBanner(msg);
+    } finally {
+      setVpnBusy(false);
+    }
+  }, []);
 
   const handleCopyInvite = () => {
     if (!session?.inviteUrl) return;
@@ -827,8 +907,18 @@ export function App() {
             </div>
           </div>
 
-          {/* Right: Env Badges + Primary Start/Stop */}
+          {/* Right: Env Badges + VPN Pill + Primary Start/Stop */}
           <div className="flex flex-wrap items-center gap-2.5">
+            {vpnStatus.state === "connected" && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("vpn")}
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 font-mono text-[11px] text-emerald-300 transition hover:bg-emerald-500/20"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                VPN {vpnStatus.exitIp ?? vpnStatus.mode}
+              </button>
+            )}
             <div
               className="hidden items-center gap-1.5 md:flex"
               aria-label="Environment tool checks"
@@ -928,6 +1018,9 @@ export function App() {
                 >
                   <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{tab.label}</span>
+                  {tab.id === "vpn" && vpnStatus.state === "connected" && (
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                  )}
                   {tab.id === "stats" && isRunning && (
                     <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.2 font-mono text-[10px] text-emerald-300">
                       {stats.activePeers}
@@ -1081,6 +1174,19 @@ export function App() {
               screencastStatus={screencastStatus}
               onStartScreenCapture={() => void acquireScreenCapture()}
               onStopScreenCapture={handleStopScreenCapture}
+            />
+          )}
+
+          {activeTab === "vpn" && (
+            <VpnTab
+              isRunning={isRunning}
+              vpnStatus={vpnStatus}
+              vpnBusy={vpnBusy}
+              requireVpn={requireVpn}
+              onRequireVpnChange={setRequireVpn}
+              envStatus={envStatus}
+              onConnectVpn={handleConnectVpn}
+              onDisconnectVpn={handleDisconnectVpn}
             />
           )}
 

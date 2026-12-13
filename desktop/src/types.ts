@@ -16,7 +16,39 @@ export interface EnvStatus {
   ffmpeg: boolean;
   cloudflared: boolean;
   ytdlp: boolean;
+  openvpn: boolean;
+  wgQuick: boolean;
   ramDiskPath: string;
+}
+
+export type VpnMode = "disabled" | "wireguard" | "openvpn" | "proxy";
+
+export type VpnState =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "killswitch_tripped"
+  | "error";
+
+export interface VpnStatus {
+  mode: VpnMode;
+  state: VpnState;
+  killswitch: boolean;
+  exitIp: string | null;
+  interfaceName: string | null;
+  endpoint: string | null;
+  detail: string | null;
+}
+
+export interface VpnConnectConfig {
+  mode: VpnMode;
+  killswitch: boolean;
+  configText?: string;
+  username?: string;
+  password?: string;
+  proxyProtocol?: "socks5" | "http";
+  proxyHost?: string;
+  proxyPort?: number;
 }
 
 export interface BroadcastStartConfig {
@@ -40,6 +72,7 @@ export interface BroadcastStartConfig {
   hlsListSize: number;
   rateLimitPerMin: number;
   rateLimitBurst: number;
+  requireVpn?: boolean;
 }
 
 export interface SessionInfo {
@@ -91,4 +124,4 @@ export interface ScreencastStatus {
   error: string | null;
 }
 
-export type TabId = "broadcast" | "stats" | "terminal" | "settings";
+export type TabId = "broadcast" | "vpn" | "stats" | "terminal" | "settings";

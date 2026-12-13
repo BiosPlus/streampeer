@@ -20,7 +20,7 @@ use tokio::{
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 use webrtc::{
-    api::{APIBuilder, API},
+    api::{setting_engine::SettingEngine, APIBuilder, API},
     data_channel::{data_channel_message::DataChannelMessage, RTCDataChannel},
     ice_transport::ice_server::RTCIceServer,
     peer_connection::{
@@ -29,7 +29,12 @@ use webrtc::{
     },
 };
 
-use crate::{crypto::sign_manifest, origin::OriginMetrics, pipeline::LogEvent};
+use crate::{
+    crypto::sign_manifest,
+    origin::OriginMetrics,
+    pipeline::LogEvent,
+    vpn::{connect_tcp_via_proxy, ProxySettings, VpnRoutingContext},
+};
 
 const TRACKERS: &[&str] = &[
     "wss://tracker.webtorrent.dev",
@@ -80,6 +85,7 @@ struct PendingOffer {
 
 struct SeederShared {
     api: API,
+    proxy: Option<ProxySettings>,
     peer_id: String,
     info_hash: String,
     hls_dir: PathBuf,
@@ -184,10 +190,25 @@ pub fn start_p2p_seeder(
     hls_dir: PathBuf,
     signing_key: SigningKey,
     metrics: Arc<OriginMetrics>,
+    vpn: VpnRoutingContext,
     log_tx: mpsc::UnboundedSender<LogEvent>,
 ) -> RunningP2PSeeder {
     let peer_id = generate_seeder_peer_id();
     let info_hash = swarm_id_to_info_hash(&swarm_id);
+
+    let mut setting_engine = SettingEngine::default();
+    if let Some(ref iface) = vpn.interface_name {
+        let allowed = iface.clone();
+        setting_engine.set_interface_filter(Box::new(move |name: &str| name == allowed));
+        let _ = log_tx.send(LogEvent::now(
+            "host",
+            "info",
+            format!("[P2P Peer #0] WebRTC ICE pinned strictly to VPN interface '{iface}'."),
+        ));
+    }
+    let api = APIBuilder::new()
+        .with_setting_engine(setting_engine)
+        .build();
 
     let _ = log_tx.send(LogEvent::now(
         "host",
@@ -199,7 +220,8 @@ pub fn start_p2p_seeder(
     ));
 
     let shared = Arc::new(SeederShared {
-        api: APIBuilder::new().build(),
+        api,
+        proxy: vpn.proxy,
         peer_id,
         info_hash,
         hls_dir,
@@ -281,10 +303,43 @@ pub fn start_p2p_seeder(
     }
 }
 
+async fn connect_tracker_ws(
+    tracker_url: &str,
+    proxy: Option<&ProxySettings>,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    String,
+> {
+    if let Some(p) = proxy {
+        let host = tracker_url
+            .trim_start_matches("wss://")
+            .trim_start_matches("ws://")
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let (domain, port) = if let Some((h, pt)) = host.split_once(':') {
+            (h.to_string(), pt.parse::<u16>().unwrap_or(443))
+        } else {
+            (host, if tracker_url.starts_with("wss://") { 443 } else { 80 })
+        };
+        let tcp = connect_tcp_via_proxy(p, &domain, port).await?;
+        let (ws, _) = tokio_tungstenite::client_async_tls(tracker_url, tcp)
+            .await
+            .map_err(|e| format!("proxied ws tls handshake: {e}"))?;
+        Ok(ws)
+    } else {
+        let (ws, _) = connect_async(tracker_url)
+            .await
+            .map_err(|e| format!("{e}"))?;
+        Ok(ws)
+    }
+}
+
 async fn tracker_loop(tracker_url: &'static str, shared: Arc<SeederShared>) {
     loop {
-        match connect_async(tracker_url).await {
-            Ok((ws_stream, _)) => {
+        match connect_tracker_ws(tracker_url, shared.proxy.as_ref()).await {
+            Ok(ws_stream) => {
                 let _ = shared.log_tx.send(LogEvent::now(
                     "host",
                     "info",

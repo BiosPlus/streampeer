@@ -2,6 +2,7 @@ pub mod crypto;
 pub mod origin;
 pub mod p2p_seeder;
 pub mod pipeline;
+pub mod vpn;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -22,6 +23,10 @@ use crate::{
         spawn_screencast_ffmpeg, spawn_ytdlp_pipeline, start_cloudflared_tunnel, LogEvent,
         YtdlpOptions,
     },
+    vpn::{
+        connect_vpn as vpn_connect_impl, wipe_vpn_shm_dir, ActiveVpn, VpnConnectConfig,
+        VpnRoutingContext, VpnStatus,
+    },
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,6 +35,8 @@ pub struct EnvStatus {
     pub ffmpeg: bool,
     pub cloudflared: bool,
     pub ytdlp: bool,
+    pub openvpn: bool,
+    pub wg_quick: bool,
     pub ram_disk_path: String,
 }
 
@@ -61,6 +68,8 @@ pub struct BroadcastStartConfig {
     pub hls_list_size: u32,
     pub rate_limit_per_min: u32,
     pub rate_limit_burst: u32,
+    #[serde(default)]
+    pub require_vpn: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -173,12 +182,24 @@ impl ActiveSession {
 
 pub struct AppState {
     session: Mutex<Option<ActiveSession>>,
+    vpn: Mutex<Option<ActiveVpn>>,
+    vpn_status: Mutex<VpnStatus>,
 }
 
 impl AppState {
     pub fn new() -> Self {
         Self {
             session: Mutex::new(None),
+            vpn: Mutex::new(None),
+            vpn_status: Mutex::new(VpnStatus {
+                mode: "disabled".into(),
+                state: "disconnected".into(),
+                killswitch: false,
+                exit_ip: None,
+                interface_name: None,
+                endpoint: None,
+                detail: None,
+            }),
         }
     }
 }
@@ -195,8 +216,136 @@ fn check_environment() -> EnvStatus {
         ffmpeg: binary_exists("ffmpeg"),
         cloudflared: binary_exists("cloudflared"),
         ytdlp: binary_exists("yt-dlp"),
+        openvpn: binary_exists("openvpn"),
+        wg_quick: binary_exists("wg-quick"),
         ram_disk_path: default_ram_disk_dir().display().to_string(),
     }
+}
+
+#[tauri::command]
+async fn get_vpn_status(state: State<'_, AppState>) -> Result<VpnStatus, String> {
+    Ok(state.vpn_status.lock().await.clone())
+}
+
+#[tauri::command]
+async fn connect_vpn(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: VpnConnectConfig,
+) -> Result<VpnStatus, String> {
+    if state.session.lock().await.is_some() {
+        return Err("Stop the active broadcast before changing VPN connections.".into());
+    }
+
+    if let Some(prev) = state.vpn.lock().await.take() {
+        prev.disconnect().await;
+    }
+
+    if config.mode == "disabled" {
+        let status = VpnStatus {
+            mode: "disabled".into(),
+            state: "disconnected".into(),
+            killswitch: false,
+            exit_ip: None,
+            interface_name: None,
+            endpoint: None,
+            detail: None,
+        };
+        *state.vpn_status.lock().await = status.clone();
+        let _ = app.emit("streampeer://vpn-status", status.clone());
+        return Ok(status);
+    }
+
+    let (log_tx, mut log_rx) = mpsc::unbounded_channel::<LogEvent>();
+    let app_for_logs = app.clone();
+    tokio::spawn(async move {
+        while let Some(ev) = log_rx.recv().await {
+            let _ = app_for_logs.emit("streampeer://log", ev);
+        }
+    });
+
+    let (ks_tx, ks_rx) = oneshot::channel::<String>();
+    let active = vpn_connect_impl(&config, log_tx, ks_tx).await?;
+    let status = active.status.clone();
+
+    *state.vpn.lock().await = Some(active);
+    *state.vpn_status.lock().await = status.clone();
+    let _ = app.emit("streampeer://vpn-status", status.clone());
+
+    // Fail-closed killswitch watcher: tears down any active broadcast immediately if VPN drops
+    let app_ks = app.clone();
+    tokio::spawn(async move {
+        if let Ok(reason) = ks_rx.await {
+            let app_state = app_ks.state::<AppState>();
+            if let Some(sess) = app_state.session.lock().await.take() {
+                sess.stop().await;
+                let _ = app_ks.emit("streampeer://stats", BroadcasterStats::default());
+                let _ = app_ks.emit(
+                    "streampeer://log",
+                    LogEvent::now(
+                        "host",
+                        "error",
+                        format!(
+                            "[KILLSWITCH] Broadcast terminated immediately to prevent IP leak: {reason}"
+                        ),
+                    ),
+                );
+            }
+            if let Some(vpn_handle) = app_state.vpn.lock().await.take() {
+                vpn_handle.disconnect().await;
+            }
+            let tripped = VpnStatus {
+                mode: config.mode.clone(),
+                state: "killswitch_tripped".into(),
+                killswitch: true,
+                exit_ip: None,
+                interface_name: None,
+                endpoint: None,
+                detail: Some(reason),
+            };
+            *app_state.vpn_status.lock().await = tripped.clone();
+            let _ = app_ks.emit("streampeer://vpn-status", tripped);
+        }
+    });
+
+    Ok(status)
+}
+
+#[tauri::command]
+async fn disconnect_vpn(app: AppHandle, state: State<'_, AppState>) -> Result<VpnStatus, String> {
+    // Fail-closed: if killswitch is active and broadcast is live, stop broadcast BEFORE disconnecting VPN
+    let ks_active = state.vpn_status.lock().await.killswitch;
+    if ks_active {
+        if let Some(sess) = state.session.lock().await.take() {
+            sess.stop().await;
+            let _ = app.emit("streampeer://stats", BroadcasterStats::default());
+            let _ = app.emit(
+                "streampeer://log",
+                LogEvent::now(
+                    "host",
+                    "warn",
+                    "[KILLSWITCH] Stopped active broadcast before disconnecting VPN.",
+                ),
+            );
+        }
+    }
+
+    if let Some(vpn_handle) = state.vpn.lock().await.take() {
+        vpn_handle.disconnect().await;
+    }
+
+    let status = VpnStatus {
+        mode: "disabled".into(),
+        state: "disconnected".into(),
+        killswitch: false,
+        exit_ip: None,
+        interface_name: None,
+        endpoint: None,
+        detail: Some("VPN disconnected and credentials zeroized.".into()),
+    };
+    *state.vpn_status.lock().await = status.clone();
+    let _ = app.emit("streampeer://vpn-status", status.clone());
+    Ok(status)
 }
 
 #[tauri::command]
@@ -213,6 +362,23 @@ async fn start_broadcast(
     if config.passphrase.trim().is_empty() {
         return Err("Passphrase is required.".into());
     }
+
+    let vpn_routing: VpnRoutingContext = {
+        let guard = state.vpn.lock().await;
+        guard
+            .as_ref()
+            .map(|v| v.routing.clone())
+            .unwrap_or_default()
+    };
+
+    if config.require_vpn && !vpn_routing.connected {
+        return Err(
+            "Fail-Closed Killswitch active: connect VPN in the VPN & Killswitch tab before starting broadcast."
+                .into(),
+        );
+    }
+
+    let proxy_secret_url = vpn_routing.proxy.as_ref().map(|p| p.to_secret_url());
 
     // Stop any previous session cleanly
     if let Some(prev) = state.session.lock().await.take() {
@@ -267,7 +433,12 @@ async fn start_broadcast(
             "info",
             format!("Starting Cloudflare Quick Tunnel -> http://127.0.0.1:{}", config.http_port),
         ));
-        let (url, child) = start_cloudflared_tunnel(config.http_port, log_tx.clone()).await?;
+        let (url, child) = start_cloudflared_tunnel(
+            config.http_port,
+            proxy_secret_url.as_deref(),
+            log_tx.clone(),
+        )
+        .await?;
         let _ = log_tx.send(LogEvent::now(
             "cloudflared",
             "info",
@@ -301,6 +472,7 @@ async fn start_broadcast(
             hls_dir.clone(),
             signing_key_for_p2p,
             Arc::clone(&metrics),
+            vpn_routing.clone(),
             log_tx.clone(),
         )))
     } else {
@@ -369,6 +541,7 @@ async fn start_broadcast(
                     .clone()
                     .unwrap_or_else(|| "2000k".to_string()),
                 extra_args: config.ytdlp_extra_args.clone(),
+                proxy_url: proxy_secret_url.clone(),
             };
             let (yt_children, ff_child) = spawn_ytdlp_pipeline(
                 &yt_opts,
@@ -579,7 +752,10 @@ pub fn run() {
             start_broadcast,
             stop_broadcast,
             get_stats,
-            run_terminal_command
+            run_terminal_command,
+            connect_vpn,
+            disconnect_vpn,
+            get_vpn_status
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
@@ -590,6 +766,11 @@ pub fn run() {
                     if let Some(s) = sess {
                         s.stop().await;
                     }
+                    let vpn = state.vpn.lock().await.take();
+                    if let Some(v) = vpn {
+                        v.disconnect().await;
+                    }
+                    wipe_vpn_shm_dir();
                 });
             }
         })
