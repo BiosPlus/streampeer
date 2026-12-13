@@ -1,0 +1,33 @@
+[package]
+name = "streampeer-desktop"
+version = "0.1.0"
+description = "StreamPeer Zero-Knowledge P2P Live Broadcaster (Rust + Tauri v2)"
+authors = ["BiosPlus"]
+edition = "2021"
+
+[lib]
+name = "streampeer_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", features = ["hmac"] }
+hkdf = "0.12"
+sha2 = "0.10"
+hmac = "0.12"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+thiserror = "2"
+regex = "1"
+chrono = "0.4"

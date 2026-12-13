@@ -1,0 +1,968 @@
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+  Activity,
+  AlertCircle,
+  BarChart3,
+  Check,
+  CheckCircle2,
+  Copy,
+  Loader2,
+  Play,
+  Radio,
+  Settings,
+  Sliders,
+  Square,
+  Terminal,
+  XCircle,
+} from "lucide-react";
+import { BroadcastSourceTab } from "@/components/BroadcastSourceTab";
+import { SettingsTab } from "@/components/SettingsTab";
+import { StatsKeysTab } from "@/components/StatsKeysTab";
+import { TerminalTab } from "@/components/TerminalTab";
+import type {
+  BroadcastStartConfig,
+  BroadcasterStats,
+  EgressMode,
+  EnvStatus,
+  LogEntry,
+  ScreencastStatus,
+  SessionInfo,
+  SourceMode,
+  TabId,
+} from "@/types";
+import {
+  formatTimeNow,
+  isTauriRuntime,
+  pickMediaRecorderMimeType,
+} from "@/utils";
+
+const INITIAL_STATS: BroadcasterStats = {
+  running: false,
+  uptimeSec: 0,
+  activePeers: 0,
+  totalRequests: 0,
+  manifestRequests: 0,
+  segmentRequests: 0,
+  rateLimited429: 0,
+  bytesSentTotal: 0,
+  uploadBps: 0,
+  ramDiskBytes: 0,
+  segmentCount: 0,
+};
+
+const INITIAL_SCREENCAST_STATUS: ScreencastStatus = {
+  hasStream: false,
+  wsState: "idle",
+  mimeType: null,
+  chunksSent: 0,
+  bytesSent: 0,
+  trackLabel: null,
+  hasAudio: false,
+  error: null,
+};
+
+const TABS: ReadonlyArray<{
+  id: TabId;
+  label: string;
+  icon: typeof Radio;
+}> = [
+  { id: "broadcast", label: "Broadcast & Source", icon: Sliders },
+  { id: "stats", label: "Stats & Keys", icon: BarChart3 },
+  { id: "terminal", label: "Terminal View", icon: Terminal },
+  { id: "settings", label: "Network & Limits", icon: Settings },
+];
+
+const MAX_LOG_ENTRIES = 1000;
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<TabId>("broadcast");
+  const [envStatus, setEnvStatus] = useState<EnvStatus | null>(null);
+  const [stats, setStats] = useState<BroadcasterStats>(INITIAL_STATS);
+  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+
+  // Broadcast configuration state
+  const [passphrase, setPassphrase] = useState("");
+  const [sourceMode, setSourceMode] = useState<SourceMode>("screencast");
+  const [egressMode, setEgressMode] = useState<EgressMode>("quicktunnel");
+  const [publicBaseUrl, setPublicBaseUrl] = useState("");
+  const [viewerBaseUrl, setViewerBaseUrl] = useState("https://streampeer.pages.dev");
+  const [httpPort, setHttpPort] = useState(8080);
+  const [rtmpPort, setRtmpPort] = useState(11935);
+  const [rtmpUsername, setRtmpUsername] = useState("");
+  const [rtmpPassword, setRtmpPassword] = useState("");
+  const [ytdlpUrl, setYtdlpUrl] = useState("");
+  const [ytdlpStartTime, setYtdlpStartTime] = useState("");
+  const [hlsSegmentTime, setHlsSegmentTime] = useState(10);
+  const [hlsListSize, setHlsListSize] = useState(12);
+  const [rateLimitPerMin, setRateLimitPerMin] = useState(120);
+  const [rateLimitBurst, setRateLimitBurst] = useState(30);
+
+  // UI operational state
+  const [isBusy, setIsBusy] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  // Screencast capture & WebSocket/MediaRecorder pipeline state
+  const [screencastStream, setScreencastStream] = useState<MediaStream | null>(null);
+  const [screencastStatus, setScreencastStatus] = useState<ScreencastStatus>(
+    INITIAL_SCREENCAST_STATUS
+  );
+
+  const screencastStreamRef = useRef<MediaStream | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const sendChainRef = useRef<Promise<void>>(Promise.resolve());
+  const sessionRef = useRef<SessionInfo | null>(null);
+  const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  sessionRef.current = session;
+  const isRunning = Boolean(session?.running || stats.running);
+
+  const appendLog = useCallback(
+    (
+      source: LogEntry["source"],
+      level: LogEntry["level"],
+      message: string
+    ) => {
+      const entry: LogEntry = {
+        time: formatTimeNow(),
+        source,
+        level,
+        message,
+      };
+      setLogs((prev) => {
+        const next = [...prev, entry];
+        return next.length > MAX_LOG_ENTRIES
+          ? next.slice(next.length - MAX_LOG_ENTRIES)
+          : next;
+      });
+    },
+    []
+  );
+
+  const stopScreencastPipe = useCallback(() => {
+    const rec = recorderRef.current;
+    recorderRef.current = null;
+    if (rec && rec.state !== "inactive") {
+      try {
+        rec.stop();
+      } catch {
+        // Ignore already-stopped recorder
+      }
+    }
+
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (
+      ws &&
+      (ws.readyState === WebSocket.OPEN ||
+        ws.readyState === WebSocket.CONNECTING)
+    ) {
+      try {
+        ws.close(1000, "Broadcast stopped");
+      } catch {
+        // Ignore close errors
+      }
+    }
+
+    sendChainRef.current = Promise.resolve();
+    setScreencastStatus((prev) => ({
+      ...prev,
+      wsState: prev.hasStream ? "idle" : "idle",
+    }));
+  }, []);
+
+  const releaseMediaStream = useCallback(() => {
+    const stream = screencastStreamRef.current;
+    screencastStreamRef.current = null;
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        track.onended = null;
+        track.stop();
+      }
+    }
+    setScreencastStream(null);
+    setScreencastStatus(INITIAL_SCREENCAST_STATUS);
+  }, []);
+
+  const refreshEnvironment = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      appendLog(
+        "host",
+        "warn",
+        "Tauri IPC runtime not detected (running in browser preview mode)."
+      );
+      return;
+    }
+    try {
+      const status = await invoke<EnvStatus>("check_environment");
+      setEnvStatus(status);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendLog("host", "error", `Environment check failed: ${msg}`);
+    }
+  }, [appendLog]);
+
+  const handleGeneratePassphrase = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      const bytes = new Uint8Array(18);
+      crypto.getRandomValues(bytes);
+      const fallback = btoa(String.fromCharCode(...bytes))
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .slice(0, 24);
+      setPassphrase(fallback);
+      return;
+    }
+    try {
+      const generated = await invoke<string>("generate_passphrase");
+      setPassphrase(generated);
+      setErrorBanner(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorBanner(`Failed to generate passphrase: ${msg}`);
+    }
+  }, []);
+
+  const handleStopBroadcast = useCallback(async () => {
+    setIsBusy(true);
+    setErrorBanner(null);
+    stopScreencastPipe();
+    releaseMediaStream();
+
+    try {
+      if (isTauriRuntime()) {
+        await invoke<void>("stop_broadcast");
+        const latest = await invoke<BroadcasterStats>("get_stats");
+        setStats(latest);
+      } else {
+        setStats((prev) => ({ ...prev, running: false }));
+      }
+      setSession((prev) => (prev ? { ...prev, running: false } : null));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorBanner(`Failed to stop broadcast: ${msg}`);
+      appendLog("host", "error", `Stop broadcast error: ${msg}`);
+    } finally {
+      setIsBusy(false);
+    }
+  }, [appendLog, releaseMediaStream, stopScreencastPipe]);
+
+  const handleStopRef = useRef(handleStopBroadcast);
+  handleStopRef.current = handleStopBroadcast;
+
+  const acquireScreenCapture = useCallback(async (): Promise<MediaStream | null> => {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      const msg = "Screen capture (getDisplayMedia) is not available in this webview.";
+      setErrorBanner(msg);
+      setScreencastStatus((prev) => ({ ...prev, error: msg }));
+      appendLog("screencast", "error", msg);
+      return null;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: 30 },
+        audio: true,
+      });
+
+      // Release any previous stream cleanly before assigning the new one
+      if (screencastStreamRef.current) {
+        for (const t of screencastStreamRef.current.getTracks()) {
+          t.onended = null;
+          t.stop();
+        }
+      }
+
+      screencastStreamRef.current = stream;
+      setScreencastStream(stream);
+
+      const videoTrack = stream.getVideoTracks()[0];
+      const audioTracks = stream.getAudioTracks();
+      const label = videoTrack?.label || "Screen Capture";
+
+      setScreencastStatus({
+        hasStream: true,
+        wsState: "idle",
+        mimeType: pickMediaRecorderMimeType() ?? "browser-default",
+        chunksSent: 0,
+        bytesSent: 0,
+        trackLabel: label,
+        hasAudio: audioTracks.length > 0,
+        error: null,
+      });
+
+      appendLog(
+        "screencast",
+        "info",
+        `Captured "${label}" (${audioTracks.length > 0 ? "with audio" : "video only"}).`
+      );
+
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          if (screencastStreamRef.current !== stream) return;
+          appendLog("screencast", "warn", "Screen share ended by user.");
+          stopScreencastPipe();
+          releaseMediaStream();
+          if (
+            sessionRef.current?.running &&
+            sessionRef.current.sourceMode === "screencast"
+          ) {
+            void handleStopRef.current();
+          }
+        };
+      }
+
+      return stream;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Screen capture permission was cancelled or denied.";
+      setScreencastStatus((prev) => ({ ...prev, error: msg }));
+      appendLog("screencast", "warn", `Capture cancelled/failed: ${msg}`);
+      return null;
+    }
+  }, [appendLog, releaseMediaStream, stopScreencastPipe]);
+
+  const startScreencastPipe = useCallback(
+    (wsUrl: string, stream: MediaStream) => {
+      stopScreencastPipe();
+
+      const mimeType = pickMediaRecorderMimeType();
+      setScreencastStatus((prev) => ({
+        ...prev,
+        wsState: "connecting",
+        mimeType: mimeType ?? "browser-default",
+        chunksSent: 0,
+        bytesSent: 0,
+        error: null,
+      }));
+
+      appendLog("screencast", "info", `Connecting WebSocket pipe to ${wsUrl}`);
+
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (wsRef.current !== ws) return;
+
+        let recorder: MediaRecorder;
+        try {
+          recorder = new MediaRecorder(
+            stream,
+            mimeType
+              ? { mimeType, videoBitsPerSecond: 3_500_000 }
+              : { videoBitsPerSecond: 3_500_000 }
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setScreencastStatus((prev) => ({
+            ...prev,
+            wsState: "error",
+            error: `MediaRecorder init failed: ${msg}`,
+          }));
+          appendLog("screencast", "error", `MediaRecorder init failed: ${msg}`);
+          ws.close();
+          return;
+        }
+
+        recorderRef.current = recorder;
+
+        recorder.ondataavailable = (ev: BlobEvent) => {
+          if (!ev.data || ev.data.size === 0) return;
+          const chunk = ev.data;
+          // Serialize arrayBuffer reads so binary WebM chunks preserve exact order
+          sendChainRef.current = sendChainRef.current.then(async () => {
+            if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) {
+              return;
+            }
+            const buffer = await chunk.arrayBuffer();
+            if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) {
+              return;
+            }
+            ws.send(buffer);
+            setScreencastStatus((prev) => ({
+              ...prev,
+              chunksSent: prev.chunksSent + 1,
+              bytesSent: prev.bytesSent + buffer.byteLength,
+            }));
+          });
+        };
+
+        recorder.onerror = () => {
+          appendLog("screencast", "error", "MediaRecorder encountered an error.");
+          setScreencastStatus((prev) => ({
+            ...prev,
+            wsState: "error",
+            error: "MediaRecorder streaming error",
+          }));
+        };
+
+        recorder.start(1000);
+        setScreencastStatus((prev) => ({
+          ...prev,
+          wsState: "streaming",
+          mimeType: recorder.mimeType || mimeType || "video/webm",
+        }));
+        appendLog(
+          "screencast",
+          "info",
+          `Streaming MediaRecorder (${recorder.mimeType || mimeType || "default"}, 1000ms timeslice).`
+        );
+      };
+
+      ws.onerror = () => {
+        if (wsRef.current !== ws) return;
+        setScreencastStatus((prev) => ({
+          ...prev,
+          wsState: "error",
+          error: "WebSocket connection error to local FFmpeg ingest",
+        }));
+        appendLog("screencast", "error", "Screencast WebSocket error.");
+      };
+
+      ws.onclose = () => {
+        if (wsRef.current !== ws) return;
+        wsRef.current = null;
+        if (recorderRef.current && recorderRef.current.state !== "inactive") {
+          try {
+            recorderRef.current.stop();
+          } catch {
+            // Ignore
+          }
+        }
+        recorderRef.current = null;
+        setScreencastStatus((prev) => ({
+          ...prev,
+          wsState: prev.wsState === "error" ? "error" : "closed",
+        }));
+      };
+    },
+    [appendLog, stopScreencastPipe]
+  );
+
+  const handleStartBroadcast = useCallback(async () => {
+    setErrorBanner(null);
+
+    if (passphrase.trim().length < 8) {
+      setErrorBanner("Please enter or generate a passphrase (at least 8 characters).");
+      return;
+    }
+
+    if (egressMode === "custom") {
+      const trimmedUrl = publicBaseUrl.trim();
+      if (!/^https?:\/\/.+/i.test(trimmedUrl)) {
+        setErrorBanner("Custom egress mode requires a valid http:// or https:// Public Base URL.");
+        return;
+      }
+    }
+
+    if (sourceMode === "ytdlp" && ytdlpUrl.trim().length === 0) {
+      setErrorBanner("Please paste a video or stream URL for yt-dlp mode.");
+      return;
+    }
+
+    let activeStream = screencastStreamRef.current;
+    if (sourceMode === "screencast" && !activeStream) {
+      activeStream = await acquireScreenCapture();
+      if (!activeStream) {
+        return;
+      }
+    }
+
+    const config: BroadcastStartConfig = {
+      passphrase: passphrase.trim(),
+      sourceMode,
+      egressMode,
+      publicBaseUrl:
+        egressMode === "custom" ? publicBaseUrl.trim() : undefined,
+      viewerBaseUrl: viewerBaseUrl.trim() || "https://streampeer.pages.dev",
+      httpPort,
+      rtmpPort,
+      rtmpUsername: rtmpUsername.trim() || undefined,
+      rtmpPassword: rtmpPassword || undefined,
+      ytdlpUrl: sourceMode === "ytdlp" ? ytdlpUrl.trim() : undefined,
+      ytdlpStartTime:
+        sourceMode === "ytdlp" && ytdlpStartTime.trim()
+          ? ytdlpStartTime.trim()
+          : undefined,
+      hlsSegmentTime,
+      hlsListSize,
+      rateLimitPerMin,
+      rateLimitBurst,
+    };
+
+    setIsBusy(true);
+    try {
+      if (!isTauriRuntime()) {
+        throw new Error(
+          "Tauri backend is not attached. Run inside `cargo tauri dev` or the desktop binary."
+        );
+      }
+
+      const info = await invoke<SessionInfo>("start_broadcast", { config });
+      setSession(info);
+
+      if (sourceMode === "screencast" && activeStream && info.screencastWsUrl) {
+        startScreencastPipe(info.screencastWsUrl, activeStream);
+      }
+
+      const latestStats = await invoke<BroadcasterStats>("get_stats");
+      setStats(latestStats);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorBanner(`Failed to start broadcast: ${msg}`);
+      appendLog("host", "error", `Start broadcast failed: ${msg}`);
+    } finally {
+      setIsBusy(false);
+    }
+  }, [
+    acquireScreenCapture,
+    appendLog,
+    egressMode,
+    hlsListSize,
+    hlsSegmentTime,
+    httpPort,
+    passphrase,
+    publicBaseUrl,
+    rateLimitBurst,
+    rateLimitPerMin,
+    rtmpPassword,
+    rtmpPort,
+    rtmpUsername,
+    sourceMode,
+    startScreencastPipe,
+    viewerBaseUrl,
+    ytdlpStartTime,
+    ytdlpUrl,
+  ]);
+
+  const handleStopScreenCapture = useCallback(() => {
+    if (isRunning && session?.sourceMode === "screencast") {
+      void handleStopBroadcast();
+    } else {
+      stopScreencastPipe();
+      releaseMediaStream();
+    }
+  }, [
+    handleStopBroadcast,
+    isRunning,
+    releaseMediaStream,
+    session?.sourceMode,
+    stopScreencastPipe,
+  ]);
+
+  const handleRunTerminalCommand = useCallback(
+    async (command: string) => {
+      appendLog("host", "info", `> ${command}`);
+      if (!isTauriRuntime()) {
+        appendLog(
+          "host",
+          "warn",
+          "Cannot execute backend command outside Tauri runtime."
+        );
+        return;
+      }
+
+      try {
+        const output = await invoke<string>("run_terminal_command", { command });
+        if (output && output.trim().length > 0) {
+          appendLog("host", "info", output.trimEnd());
+        }
+
+        // Sync UI state if terminal command stopped or started/updated session
+        const latest = await invoke<BroadcasterStats>("get_stats");
+        setStats(latest);
+        if (!latest.running && sessionRef.current?.running) {
+          stopScreencastPipe();
+          releaseMediaStream();
+          setSession((prev) => (prev ? { ...prev, running: false } : null));
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        appendLog("host", "error", msg);
+      }
+    },
+    [appendLog, releaseMediaStream, stopScreencastPipe]
+  );
+
+  // Initial environment + passphrase + Tauri event subscriptions
+  useEffect(() => {
+    void refreshEnvironment();
+    void handleGeneratePassphrase();
+
+    let unlistenLog: UnlistenFn | null = null;
+    let unlistenStats: UnlistenFn | null = null;
+    let cancelled = false;
+
+    if (isTauriRuntime()) {
+      void invoke<BroadcasterStats>("get_stats")
+        .then((s) => {
+          if (!cancelled) setStats(s);
+        })
+        .catch(() => {});
+
+      void listen<LogEntry>("streampeer://log", (event) => {
+        if (cancelled) return;
+        setLogs((prev) => {
+          const next = [...prev, event.payload];
+          return next.length > MAX_LOG_ENTRIES
+            ? next.slice(next.length - MAX_LOG_ENTRIES)
+            : next;
+        });
+      }).then((fn) => {
+        if (cancelled) fn();
+        else unlistenLog = fn;
+      });
+
+      void listen<BroadcasterStats>("streampeer://stats", (event) => {
+        if (cancelled) return;
+        setStats(event.payload);
+      }).then((fn) => {
+        if (cancelled) fn();
+        else unlistenStats = fn;
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      unlistenLog?.();
+      unlistenStats?.();
+      stopScreencastPipe();
+      releaseMediaStream();
+    };
+  }, [
+    handleGeneratePassphrase,
+    refreshEnvironment,
+    releaseMediaStream,
+    stopScreencastPipe,
+  ]);
+
+  const handleCopyInvite = () => {
+    if (!session?.inviteUrl) return;
+    void navigator.clipboard?.writeText(session.inviteUrl).then(() => {
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 1800);
+    });
+  };
+
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % TABS.length;
+    else if (e.key === "ArrowLeft")
+      nextIdx = (idx - 1 + TABS.length) % TABS.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = TABS.length - 1;
+
+    if (nextIdx !== null) {
+      e.preventDefault();
+      const targetTab = TABS[nextIdx];
+      if (targetTab) {
+        setActiveTab(targetTab.id);
+        tabButtonRefs.current[nextIdx]?.focus();
+      }
+    }
+  };
+
+  const envBadges: ReadonlyArray<{ key: string; label: string; ok: boolean | null }> = [
+    { key: "ffmpeg", label: "ffmpeg", ok: envStatus ? envStatus.ffmpeg : null },
+    {
+      key: "cloudflared",
+      label: "cloudflared",
+      ok: envStatus ? envStatus.cloudflared : null,
+    },
+    { key: "yt-dlp", label: "yt-dlp", ok: envStatus ? envStatus.ytdlp : null },
+  ];
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-zinc-950 text-zinc-100">
+      {/* Header */}
+      <header className="sticky top-0 z-20 border-b border-border/80 bg-zinc-950/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          {/* Brand + Status Pill */}
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
+              <Radio className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2.5">
+                <h1 className="text-sm font-bold tracking-tight text-foreground sm:text-base">
+                  StreamPeer Broadcaster
+                </h1>
+                {isRunning ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-emerald-300">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                    LIVE
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/80 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-zinc-400">
+                    <span className="h-2 w-2 rounded-full bg-zinc-500" />
+                    IDLE
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Zero-Knowledge P2P HLS Origin · Linux Host
+              </p>
+            </div>
+          </div>
+
+          {/* Right: Env Badges + Primary Start/Stop */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              className="hidden items-center gap-1.5 md:flex"
+              aria-label="Environment tool checks"
+            >
+              {envBadges.map((b) => (
+                <span
+                  key={b.key}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] ${
+                    b.ok === true
+                      ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-300"
+                      : b.ok === false
+                        ? "border-red-500/30 bg-red-500/10 text-red-300"
+                        : "border-zinc-800 bg-zinc-900 text-zinc-500"
+                  }`}
+                >
+                  {b.ok === true ? (
+                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  ) : b.ok === false ? (
+                    <XCircle className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Activity className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  {b.label}
+                </span>
+              ))}
+            </div>
+
+            {isRunning ? (
+              <button
+                type="button"
+                onClick={() => void handleStopBroadcast()}
+                disabled={isBusy}
+                className="inline-flex h-9 items-center gap-2 rounded-lg bg-red-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                )}
+                Stop Broadcast
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleStartBroadcast()}
+                disabled={isBusy}
+                className="inline-flex h-9 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                )}
+                Start Broadcast
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <div
+            role="tablist"
+            aria-label="Broadcaster workspace"
+            className="flex items-center gap-1 overflow-x-auto"
+          >
+            {TABS.map((tab, idx) => {
+              const Icon = tab.icon;
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  ref={(el) => {
+                    tabButtonRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`tab-${tab.id}`}
+                  aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setActiveTab(tab.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                  className={`relative inline-flex shrink-0 items-center gap-2 px-3.5 py-2.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 ${
+                    selected
+                      ? "text-emerald-300"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{tab.label}</span>
+                  {tab.id === "stats" && isRunning && (
+                    <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.2 font-mono text-[10px] text-emerald-300">
+                      {stats.activePeers}
+                    </span>
+                  )}
+                  {tab.id === "terminal" && logs.length > 0 && (
+                    <span className="rounded-full bg-zinc-800 px-1.5 py-0.2 font-mono text-[10px] text-zinc-400">
+                      {logs.length}
+                    </span>
+                  )}
+                  {selected && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-emerald-400"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto w-full max-w-6xl flex-1 space-y-4 px-4 py-5 sm:px-6">
+        {/* Live Invite Banner */}
+        {isRunning && session?.inviteUrl && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <span className="shrink-0 font-semibold text-emerald-300">
+                Invite Ready:
+              </span>
+              <code className="truncate font-mono text-zinc-200">
+                {session.inviteUrl}
+              </code>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyInvite}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-emerald-500"
+            >
+              {copiedInvite ? (
+                <>
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  Copied Link
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  Copy Invite Link
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
+        {/* Error Alert Banner */}
+        {errorBanner && (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-3 rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-200"
+          >
+            <div className="flex items-start gap-2">
+              <AlertCircle
+                className="mt-0.5 h-4 w-4 shrink-0 text-red-400"
+                aria-hidden="true"
+              />
+              <span>{errorBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setErrorBanner(null)}
+              className="shrink-0 rounded px-2 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/20"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Active Tab Panel */}
+        <div role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
+          {activeTab === "broadcast" && (
+            <BroadcastSourceTab
+              isRunning={isRunning}
+              isBusy={isBusy}
+              passphrase={passphrase}
+              onPassphraseChange={setPassphrase}
+              onGeneratePassphrase={() => void handleGeneratePassphrase()}
+              egressMode={egressMode}
+              onEgressModeChange={setEgressMode}
+              publicBaseUrl={publicBaseUrl}
+              onPublicBaseUrlChange={setPublicBaseUrl}
+              hlsSegmentTime={hlsSegmentTime}
+              onHlsSegmentTimeChange={setHlsSegmentTime}
+              hlsListSize={hlsListSize}
+              onHlsListSizeChange={setHlsListSize}
+              sourceMode={sourceMode}
+              onSourceModeChange={setSourceMode}
+              rtmpPort={rtmpPort}
+              onRtmpPortChange={setRtmpPort}
+              rtmpUsername={rtmpUsername}
+              onRtmpUsernameChange={setRtmpUsername}
+              rtmpPassword={rtmpPassword}
+              onRtmpPasswordChange={setRtmpPassword}
+              ytdlpUrl={ytdlpUrl}
+              onYtdlpUrlChange={setYtdlpUrl}
+              ytdlpStartTime={ytdlpStartTime}
+              onYtdlpStartTimeChange={setYtdlpStartTime}
+              session={session}
+              screencastStream={screencastStream}
+              screencastStatus={screencastStatus}
+              onStartScreenCapture={() => void acquireScreenCapture()}
+              onStopScreenCapture={handleStopScreenCapture}
+            />
+          )}
+
+          {activeTab === "stats" && (
+            <StatsKeysTab
+              stats={stats}
+              session={session}
+              passphrase={passphrase}
+              envStatus={envStatus}
+            />
+          )}
+
+          {activeTab === "terminal" && (
+            <TerminalTab
+              logs={logs}
+              onClearLogs={() => setLogs([])}
+              onRunCommand={handleRunTerminalCommand}
+            />
+          )}
+
+          {activeTab === "settings" && (
+            <SettingsTab
+              isRunning={isRunning}
+              isBusy={isBusy}
+              viewerBaseUrl={viewerBaseUrl}
+              onViewerBaseUrlChange={setViewerBaseUrl}
+              httpPort={httpPort}
+              onHttpPortChange={setHttpPort}
+              rateLimitPerMin={rateLimitPerMin}
+              onRateLimitPerMinChange={setRateLimitPerMin}
+              rateLimitBurst={rateLimitBurst}
+              onRateLimitBurstChange={setRateLimitBurst}
+              envStatus={envStatus}
+              onRefreshEnv={() => void refreshEnvironment()}
+            />
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+export default App;

@@ -1,6 +1,8 @@
 # Dependencies & build outputs
 node_modules/
 web/dist/
+desktop/dist/
+desktop/src-tauri/target/
 host/bin/
 coverage/
 

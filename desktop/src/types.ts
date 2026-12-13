@@ -1,0 +1,80 @@
+export type SourceMode = "screencast" | "rtmp" | "ytdlp";
+
+export type EgressMode = "quicktunnel" | "custom";
+
+export type LogSource = "host" | "cloudflared" | "ffmpeg" | "yt-dlp" | "screencast";
+
+export type LogLevel = "info" | "warn" | "error";
+
+export interface EnvStatus {
+  ffmpeg: boolean;
+  cloudflared: boolean;
+  ytdlp: boolean;
+  ramDiskPath: string;
+}
+
+export interface BroadcastStartConfig {
+  passphrase: string;
+  sourceMode: SourceMode;
+  egressMode: EgressMode;
+  publicBaseUrl?: string;
+  viewerBaseUrl: string;
+  httpPort: number;
+  rtmpPort: number;
+  rtmpUsername?: string;
+  rtmpPassword?: string;
+  ytdlpUrl?: string;
+  ytdlpStartTime?: string;
+  hlsSegmentTime: number;
+  hlsListSize: number;
+  rateLimitPerMin: number;
+  rateLimitBurst: number;
+}
+
+export interface SessionInfo {
+  running: boolean;
+  sourceMode: string;
+  inviteUrl: string;
+  publicBaseUrl: string;
+  swarmIdShort: string;
+  ed25519Fingerprint: string;
+  rtmpIngestUrl: string;
+  screencastWsUrl: string;
+  hlsDir: string;
+}
+
+export interface BroadcasterStats {
+  running: boolean;
+  uptimeSec: number;
+  activePeers: number;
+  totalRequests: number;
+  manifestRequests: number;
+  segmentRequests: number;
+  rateLimited429: number;
+  bytesSentTotal: number;
+  uploadBps: number;
+  ramDiskBytes: number;
+  segmentCount: number;
+}
+
+export interface LogEntry {
+  time: string;
+  source: LogSource;
+  level: LogLevel;
+  message: string;
+}
+
+export type ScreencastWsState = "idle" | "connecting" | "streaming" | "closed" | "error";
+
+export interface ScreencastStatus {
+  hasStream: boolean;
+  wsState: ScreencastWsState;
+  mimeType: string | null;
+  chunksSent: number;
+  bytesSent: number;
+  trackLabel: string | null;
+  hasAudio: boolean;
+  error: string | null;
+}
+
+export type TabId = "broadcast" | "stats" | "terminal" | "settings";
