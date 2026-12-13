@@ -117,7 +117,7 @@ pub async fn start_cloudflared_tunnel(
     let mut lines = BufReader::new(stderr).lines();
     let re = Regex::new(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com").unwrap();
 
-    let (url_tx, url_rx) = tokio::sync::oneshot::channel::<String>();
+    let (url_tx, url_rx) = tokio::sync::oneshot::channel::<Result<String, String>>();
     let mut url_tx_opt = Some(url_tx);
 
     tokio::spawn(async move {
@@ -126,11 +126,18 @@ pub async fn start_cloudflared_tunnel(
                 if let Some(m) = re.find(&line) {
                     let found = m.as_str().to_string();
                     if let Some(tx) = url_tx_opt.take() {
-                        let _ = tx.send(found);
+                        let _ = tx.send(Ok(found));
+                    }
+                } else if line.contains("status 429") || line.contains("Tunnelstore request failed")
+                {
+                    if let Some(tx) = url_tx_opt.take() {
+                        let _ = tx.send(Err(
+                            "Cloudflare Quick Tunnel rate-limited (HTTP 429). Wait 2–5 minutes or switch Egress to Custom URL / Named Tunnel.".to_string(),
+                        ));
                     }
                 }
             }
-            let level = if line.contains("ERR") {
+            let level = if line.contains("ERR") || line.contains("failed") {
                 "error"
             } else if line.contains("WRN") {
                 "warn"
@@ -144,7 +151,7 @@ pub async fn start_cloudflared_tunnel(
     let public_url = tokio::time::timeout(Duration::from_secs(30), url_rx)
         .await
         .map_err(|_| "timed out waiting 30s for cloudflared URL".to_string())?
-        .map_err(|_| "cloudflared exited before producing a tunnel URL".to_string())?;
+        .map_err(|_| "cloudflared exited before producing a tunnel URL".to_string())??;
 
     Ok((public_url, child))
 }

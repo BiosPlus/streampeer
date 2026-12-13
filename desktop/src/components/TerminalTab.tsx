@@ -1,5 +1,5 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { ArrowDownToLine, CornerDownLeft, Terminal as TerminalIcon, Trash2 } from "lucide-react";
+import { ArrowDownToLine, Check, Copy, CornerDownLeft, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import type { LogEntry, LogSource } from "@/types";
 
 interface TerminalTabProps {
@@ -40,12 +40,40 @@ export function TerminalTab({
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
   const [isExecuting, setIsExecuting] = useState(false);
+  const [copiedLogs, setCopiedLogs] = useState(false);
 
   const logViewportRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const visibleLogs =
     filter === "all" ? logs : logs.filter((entry) => entry.source === filter);
+
+  const handleCopyLogs = async () => {
+    if (visibleLogs.length === 0) return;
+    const text = visibleLogs
+      .map((entry) => {
+        const lvl = entry.level !== "info" ? ` [${entry.level.toUpperCase()}]` : "";
+        return `[${entry.time}] [${entry.source}]${lvl} ${entry.message}`;
+      })
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLogs(true);
+      window.setTimeout(() => setCopiedLogs(false), 1800);
+    } catch {
+      // Fallback for WebKitGTK clipboard restrictions
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      setCopiedLogs(true);
+      window.setTimeout(() => setCopiedLogs(false), 1800);
+    }
+  };
 
   useEffect(() => {
     if (!autoScroll) return;
@@ -159,6 +187,20 @@ export function TerminalTab({
           >
             <ArrowDownToLine className="h-3 w-3" aria-hidden="true" />
             Follow
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyLogs()}
+            disabled={visibleLogs.length === 0}
+            className="inline-flex items-center gap-1 rounded-md bg-zinc-800/90 px-2 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {copiedLogs ? (
+              <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+            ) : (
+              <Copy className="h-3 w-3" aria-hidden="true" />
+            )}
+            {copiedLogs ? "Copied" : "Copy Logs"}
           </button>
 
           <button
