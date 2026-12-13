@@ -11,6 +11,7 @@ import (
 	"github.com/BiosPlus/streampeer/host/internal/config"
 	spcrypto "github.com/BiosPlus/streampeer/host/internal/crypto"
 	"github.com/BiosPlus/streampeer/host/internal/hls"
+	"github.com/BiosPlus/streampeer/host/internal/rtmp"
 )
 
 func main() {
@@ -50,11 +51,29 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// RTMP/FFmpeg remuxer (Issue #9) and rate-limited HTTP origin (Issue #10)
-	// will attach to ctx and session here.
-	<-ctx.Done()
-	log.Println("shutdown signal received; wiping RAM-disk HLS directory...")
-	return nil
+	remuxer, err := rtmp.NewRemuxer(rtmp.Options{
+		FFmpegBin:   cfg.FFmpegBin,
+		RTMPListen:  cfg.RTMPListen,
+		HLSDir:      session.Dir,
+		KeyInfoPath: session.KeyInfoPath,
+		Stderr:      os.Stderr,
+	})
+	if err != nil {
+		return err
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- remuxer.Run(ctx)
+	}()
+
+	select {
+	case <-ctx.Done():
+		log.Println("shutdown signal received; stopping remuxer and wiping RAM-disk HLS directory...")
+		return <-errCh
+	case err := <-errCh:
+		return err
+	}
 }
 
 func printStartupBanner(cfg config.Config, fragment string) {
