@@ -503,8 +503,11 @@ export class P2PDirectSwarm {
           offer_id: offerId,
           offer: { type: localDesc.type, sdp: localDesc.sdp },
         });
-      } catch {
-        // Ignore single offer creation error
+      } catch (err) {
+        this.log(
+          "error",
+          `WebRTC offer failed: ${err instanceof Error ? err.message : String(err)}`
+        );
       }
     }
 
@@ -522,6 +525,7 @@ export class P2PDirectSwarm {
           offers,
         })
       );
+      this.log("info", `Announced ${offers.length} WebRTC offer(s) to ${trackerUrl}`);
     } catch {
       this.log("warn", `Failed sending announce to ${trackerUrl}`);
     }
@@ -539,6 +543,11 @@ export class P2PDirectSwarm {
       return;
     }
 
+    if (typeof msg["failure reason"] === "string") {
+      this.log("error", `Tracker rejected announce: ${msg["failure reason"]}`);
+      return;
+    }
+
     if (typeof msg.info_hash === "string" && msg.info_hash !== this.infoHash) {
       return;
     }
@@ -553,6 +562,7 @@ export class P2PDirectSwarm {
       if (this.peers.has(remotePeerId)) {
         return; // Already connected to this peer
       }
+      this.log("info", `Received WebRTC offer from ${remotePeerId.slice(-6)}`);
       const offerId = msg.offer_id;
       const pc = new RTCPeerConnection({ iceServers: [...DIRECT_P2P_ICE_SERVERS] });
       const entry = this.registerPeer(remotePeerId, pc, null);
@@ -586,7 +596,14 @@ export class P2PDirectSwarm {
             },
           })
         );
-      } catch {
+        this.log("info", `Sent WebRTC answer to ${remotePeerId.slice(-6)}`);
+      } catch (err) {
+        this.log(
+          "error",
+          `WebRTC answer failed for ${remotePeerId.slice(-6)}: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
         this.removePeer(remotePeerId);
       }
       return;
@@ -604,11 +621,18 @@ export class P2PDirectSwarm {
         return;
       }
 
+      this.log("info", `Received WebRTC answer from ${remotePeerId.slice(-6)}`);
       const entry = this.registerPeer(remotePeerId, pending.pc, pending.dc);
       this.attachDataChannel(entry, pending.dc);
       try {
         await pending.pc.setRemoteDescription(msg.answer as RTCSessionDescriptionInit);
-      } catch {
+      } catch (err) {
+        this.log(
+          "error",
+          `WebRTC setRemoteDescription failed for ${remotePeerId.slice(-6)}: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
         this.removePeer(remotePeerId);
       }
     }
