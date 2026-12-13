@@ -153,7 +153,7 @@ func TestDecryptFailures(t *testing.T) {
 
 	t.Run("unsupported version", func(t *testing.T) {
 		raw, _ := base64.RawURLEncoding.DecodeString(vec.fragment)
-		raw[0] = 0x02
+		raw[0] = 0x99
 		badVer := base64.RawURLEncoding.EncodeToString(raw)
 
 		_, err := DecryptInvite(vec.passphrase, badVer)

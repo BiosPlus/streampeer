@@ -14,6 +14,7 @@ import {
   PictureInPicture2,
   Play,
   Radio,
+  RectangleHorizontal,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -47,10 +48,18 @@ const SCRUBBER_SOURCE_LABELS: Record<PieceStatus, string> = {
 interface VideoPlayerProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   stats: SwarmStatsSnapshot;
+  theaterMode?: boolean;
+  onToggleTheaterMode?: () => void;
   overlay?: ReactNode;
 }
 
-export function VideoPlayer({ videoRef, stats, overlay }: VideoPlayerProps) {
+export function VideoPlayer({
+  videoRef,
+  stats,
+  theaterMode = false,
+  onToggleTheaterMode,
+  overlay,
+}: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -220,11 +229,14 @@ export function VideoPlayer({ videoRef, stats, overlay }: VideoPlayerProps) {
       } else if (e.key === "f" || e.key === "F") {
         e.preventDefault();
         toggleFullscreen();
+      } else if ((e.key === "t" || e.key === "T") && onToggleTheaterMode) {
+        e.preventDefault();
+        onToggleTheaterMode();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [togglePlay, toggleMute, toggleFullscreen]);
+  }, [togglePlay, toggleMute, toggleFullscreen, onToggleTheaterMode]);
 
   const handleScrubClick = (e: MouseEvent<HTMLDivElement>) => {
     const v = videoRef.current;
@@ -422,6 +434,21 @@ export function VideoPlayer({ videoRef, stats, overlay }: VideoPlayerProps) {
           </div>
 
           <div className="flex items-center gap-1">
+            {onToggleTheaterMode && (
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                onClick={onToggleTheaterMode}
+                aria-label={theaterMode ? "Exit theater mode" : "Theater mode"}
+                aria-pressed={theaterMode}
+                className={`h-8 w-8 hover:bg-white/15 hover:text-white ${
+                  theaterMode ? "text-primary" : "text-white"
+                }`}
+              >
+                <RectangleHorizontal className="h-4 w-4" />
+              </Button>
+            )}
             {canPiP && (
               <Button
                 type="button"

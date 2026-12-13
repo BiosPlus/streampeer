@@ -33,7 +33,12 @@ func run(args []string) error {
 		return err
 	}
 
-	fragment, keys, err := spcrypto.EncryptInvite(cfg.StreamPassword, salt, cfg.OriginManifestURL())
+	manifestPub, manifestPriv, err := spcrypto.GenerateManifestSigner()
+	if err != nil {
+		return err
+	}
+
+	fragment, keys, err := spcrypto.EncryptInviteV2(cfg.StreamPassword, salt, manifestPub, cfg.OriginManifestURL())
 	if err != nil {
 		return err
 	}
@@ -66,6 +71,7 @@ func run(args []string) error {
 		HLSDir:                  session.Dir,
 		RateLimitSegmentsPerMin: cfg.RateLimitSegmentsPerMin,
 		RateLimitBurst:          cfg.RateLimitBurst,
+		ManifestSigner:          manifestPriv,
 	})
 	if err != nil {
 		return err

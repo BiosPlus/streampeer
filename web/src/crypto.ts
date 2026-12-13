@@ -6,10 +6,14 @@
  */
 
 export const CRYPTO_VERSION = 0x01;
+export const CRYPTO_VERSION_V2 = 0x02;
 export const SALT_SIZE = 16;
 export const IV_SIZE = 12;
+export const ED25519_PUBKEY_SIZE = 32;
 export const GCM_TAG_SIZE = 16;
 export const MIN_PAYLOAD_SIZE = 1 + SALT_SIZE + IV_SIZE + GCM_TAG_SIZE;
+export const MIN_PAYLOAD_SIZE_V2 =
+  1 + SALT_SIZE + IV_SIZE + ED25519_PUBKEY_SIZE + GCM_TAG_SIZE;
 export const PBKDF2_ITERATIONS = 310_000;
 export const MASTER_KEY_SIZE = 32;
 export const INVITE_KEY_SIZE = 32;
@@ -36,6 +40,7 @@ export interface ParsedInviteFragment {
   version: number;
   salt: Uint8Array<ArrayBuffer>;
   iv: Uint8Array<ArrayBuffer>;
+  manifestPubKey?: Uint8Array<ArrayBuffer>;
   ciphertext: Uint8Array<ArrayBuffer>;
 }
 
@@ -43,6 +48,8 @@ export interface DecryptedInvite {
   originUrl: string;
   salt: Uint8Array<ArrayBuffer>;
   keys: DerivedKeys;
+  /** 32-byte Ed25519 public key for authenticating .m3u8 manifests (v2 invites). */
+  manifestPubKey?: Uint8Array<ArrayBuffer>;
 }
 
 export class InvalidFragmentError extends Error {
@@ -144,7 +151,7 @@ export function parseInviteFragment(rawInput: string): ParsedInviteFragment {
   }
 
   const version = raw[0]!;
-  if (version !== CRYPTO_VERSION) {
+  if (version !== CRYPTO_VERSION && version !== CRYPTO_VERSION_V2) {
     throw new InvalidFragmentError();
   }
 
@@ -156,12 +163,25 @@ export function parseInviteFragment(rawInput: string): ParsedInviteFragment {
   const iv = new Uint8Array(ivBuf);
   iv.set(raw.subarray(1 + SALT_SIZE, 1 + SALT_SIZE + IV_SIZE));
 
-  const ctSlice = raw.subarray(1 + SALT_SIZE + IV_SIZE);
+  let manifestPubKey: Uint8Array<ArrayBuffer> | undefined;
+  let ctOffset = 1 + SALT_SIZE + IV_SIZE;
+
+  if (version === CRYPTO_VERSION_V2) {
+    if (raw.length < MIN_PAYLOAD_SIZE_V2) {
+      throw new InvalidFragmentError();
+    }
+    const pubBuf = new ArrayBuffer(ED25519_PUBKEY_SIZE);
+    manifestPubKey = new Uint8Array(pubBuf);
+    manifestPubKey.set(raw.subarray(ctOffset, ctOffset + ED25519_PUBKEY_SIZE));
+    ctOffset += ED25519_PUBKEY_SIZE;
+  }
+
+  const ctSlice = raw.subarray(ctOffset);
   const ctBuf = new ArrayBuffer(ctSlice.length);
   const ciphertext = new Uint8Array(ctBuf);
   ciphertext.set(ctSlice);
 
-  return { version, salt, iv, ciphertext };
+  return { version, salt, iv, manifestPubKey, ciphertext };
 }
 
 function toArrayBufferCopy(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -362,5 +382,45 @@ export async function decryptInvite(
     originUrl,
     salt: parsed.salt,
     keys,
+    manifestPubKey: parsed.manifestPubKey,
   };
+}
+
+/**
+ * Verifies an unpadded Base64URL Ed25519 signature over raw UTF-8 manifest text
+ * using the 32-byte Ed25519 public key embedded in a v2 invite.
+ */
+export async function verifyManifestSignature(
+  pubKeyInput: Uint8Array,
+  manifestText: string,
+  sigBase64Url: string
+): Promise<boolean> {
+  if (pubKeyInput.byteLength !== ED25519_PUBKEY_SIZE || !sigBase64Url) {
+    return false;
+  }
+  let sigBytes: Uint8Array<ArrayBuffer>;
+  try {
+    sigBytes = decodeBase64Url(sigBase64Url.trim());
+  } catch {
+    return false;
+  }
+  if (sigBytes.byteLength !== 64) {
+    return false;
+  }
+
+  try {
+    const subtle = getSubtle();
+    const pubKey = toArrayBufferCopy(pubKeyInput);
+    const cryptoKey = await subtle.importKey(
+      "raw",
+      pubKey,
+      { name: "Ed25519" },
+      false,
+      ["verify"]
+    );
+    const data = toArrayBufferCopy(textEncoder.encode(manifestText));
+    return await subtle.verify("Ed25519", cryptoKey, sigBytes, data);
+  } catch {
+    return false;
+  }
 }

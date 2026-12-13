@@ -6,6 +6,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Globe,
   HardDrive,
   Link2,
   Terminal,
@@ -23,9 +24,12 @@ import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
+  DEFAULT_ANNOUNCE_TRACKERS,
   MAX_RAM_LIMIT_MIB,
   MIN_RAM_LIMIT_MIB,
   clampRamLimitMiB,
+  type CustomNetworkConfig,
+  type PeerTelemetryRow,
   type SwarmStatsSnapshot,
 } from "@/player/streamPlayer";
 import {
@@ -45,19 +49,48 @@ interface SwarmBottomPanelProps {
   natWarning: string | null;
   shareUrl: string;
   ramLimitMiB: number;
+  networkConfig: CustomNetworkConfig;
   onApplyRamLimit: (ramLimitMiB: number) => void;
+  onApplyNetworkConfig: (config: CustomNetworkConfig) => void;
 }
+
+const PEER_STATUS_BADGE: Record<
+  PeerTelemetryRow["status"],
+  { label: string; variant: "success" | "secondary" | "warning" | "destructive" }
+> = {
+  active: { label: "Active", variant: "success" },
+  grace: { label: "Grace", variant: "secondary" },
+  optimistic: { label: "Optimistic", variant: "warning" },
+  choked: { label: "Choked", variant: "destructive" },
+};
 
 export function SwarmBottomPanel({
   stats,
   natWarning,
   shareUrl,
   ramLimitMiB,
+  networkConfig,
   onApplyRamLimit,
+  onApplyNetworkConfig,
 }: SwarmBottomPanelProps) {
   const [open, setOpen] = useState(true);
   const [draftRamMiB, setDraftRamMiB] = useState<number>(ramLimitMiB);
   const [copied, setCopied] = useState(false);
+
+  const [trackersText, setTrackersText] = useState<string>(() =>
+    (networkConfig.announceTrackers?.length
+      ? networkConfig.announceTrackers
+      : [...DEFAULT_ANNOUNCE_TRACKERS]
+    ).join("\n")
+  );
+  const [turnUrl, setTurnUrl] = useState<string>(networkConfig.turnUrl ?? "");
+  const [turnUsername, setTurnUsername] = useState<string>(
+    networkConfig.turnUsername ?? ""
+  );
+  const [turnCredential, setTurnCredential] = useState<string>(
+    networkConfig.turnCredential ?? ""
+  );
+  const [networkApplied, setNetworkApplied] = useState(false);
 
   const totalDl = stats.bytesDownloadedP2P + stats.bytesDownloadedHttp;
   const p2pPct = totalDl > 0 ? Math.min(100, Math.max(0, stats.p2pRatioPercent)) : 0;
@@ -83,6 +116,22 @@ export function SwarmBottomPanel({
     if (clamped !== ramLimitMiB) {
       onApplyRamLimit(clamped);
     }
+  };
+
+  const handleApplyNetwork = () => {
+    const parsedTrackers = trackersText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("wss://") || line.startsWith("ws://"));
+    onApplyNetworkConfig({
+      announceTrackers:
+        parsedTrackers.length > 0 ? parsedTrackers : [...DEFAULT_ANNOUNCE_TRACKERS],
+      turnUrl: turnUrl.trim() || undefined,
+      turnUsername: turnUsername.trim() || undefined,
+      turnCredential: turnCredential || undefined,
+    });
+    setNetworkApplied(true);
+    setTimeout(() => setNetworkApplied(false), 2000);
   };
 
   return (
@@ -152,14 +201,18 @@ export function SwarmBottomPanel({
 
           {/* qBittorrent-inspired tabbed details section */}
           <Tabs defaultValue="transfer" className="w-full">
-            <TabsList className="grid w-full grid-cols-3 sm:w-auto sm:inline-grid">
+            <TabsList className="grid w-full grid-cols-4 sm:w-auto sm:inline-grid">
               <TabsTrigger value="transfer" className="gap-1.5 text-xs">
                 <Activity className="h-3.5 w-3.5" />
                 Transfer
               </TabsTrigger>
+              <TabsTrigger value="peers" className="gap-1.5 text-xs">
+                <Users className="h-3.5 w-3.5" />
+                Peers ({stats.peers.length})
+              </TabsTrigger>
               <TabsTrigger value="config" className="gap-1.5 text-xs">
                 <HardDrive className="h-3.5 w-3.5" />
-                Share &amp; RAM
+                Config &amp; Share
               </TabsTrigger>
               <TabsTrigger value="log" className="gap-1.5 text-xs">
                 <Terminal className="h-3.5 w-3.5" />
@@ -262,8 +315,76 @@ export function SwarmBottomPanel({
               </div>
             </TabsContent>
 
-            {/* Tab 2: Share Invite Link + RAM Cache Budget */}
-            <TabsContent value="config" className="mt-3">
+            {/* Tab 2: Live Peers Table (qBittorrent Peers style) */}
+            <TabsContent value="peers" className="mt-3">
+              <div className="overflow-x-auto rounded-lg border border-border bg-zinc-950/70">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border/80 text-[11px] text-muted-foreground">
+                      <th className="px-3 py-2 font-medium">Peer ID</th>
+                      <th className="px-3 py-2 font-medium">Status</th>
+                      <th className="px-3 py-2 text-right font-medium">Downloaded</th>
+                      <th className="px-3 py-2 text-right font-medium">Uploaded</th>
+                      <th className="px-3 py-2 text-right font-medium">Ratio</th>
+                      <th className="px-3 py-2 text-right font-medium">Connected</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50 font-mono text-[11px]">
+                    {stats.peers.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={6}
+                          className="px-3 py-4 text-center font-sans text-muted-foreground"
+                        >
+                          No WebRTC peers connected yet. Open the invite link on another device or tab to seed.
+                        </td>
+                      </tr>
+                    ) : (
+                      stats.peers.map((peer) => {
+                        const badge = PEER_STATUS_BADGE[peer.status];
+                        const peerRatio =
+                          peer.bytesUploadedToPeer > 0
+                            ? peer.bytesDownloadedFromPeer / peer.bytesUploadedToPeer
+                            : peer.bytesDownloadedFromPeer > 0
+                              ? Infinity
+                              : 0;
+                        const ageSec = Math.max(
+                          0,
+                          Math.floor((Date.now() - peer.connectedAt) / 1000)
+                        );
+                        return (
+                          <tr key={peer.peerId} className="hover:bg-accent/20">
+                            <td className="px-3 py-2 text-foreground">
+                              …{peer.peerId.slice(-10)}
+                            </td>
+                            <td className="px-3 py-2 font-sans">
+                              <Badge variant={badge.variant} className="text-[10px]">
+                                {badge.label}
+                              </Badge>
+                            </td>
+                            <td className="px-3 py-2 text-right tabular-nums text-emerald-300">
+                              {formatBytes(peer.bytesDownloadedFromPeer)}
+                            </td>
+                            <td className="px-3 py-2 text-right tabular-nums text-blue-300">
+                              {formatBytes(peer.bytesUploadedToPeer)}
+                            </td>
+                            <td className="px-3 py-2 text-right tabular-nums text-zinc-200">
+                              {formatShareRatio(peerRatio)}
+                            </td>
+                            <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">
+                              {formatDurationSec(ageSec)}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </TabsContent>
+
+            {/* Tab 3: Share Invite Link + RAM Cache Budget + STUN/TURN & Trackers */}
+            <TabsContent value="config" className="mt-3 space-y-4">
               <div className="grid gap-4 lg:grid-cols-2">
                 <div className="space-y-2.5 rounded-lg border border-border bg-zinc-950/70 p-3.5">
                   <div className="flex items-center justify-between gap-2">
@@ -368,6 +489,90 @@ export function SwarmBottomPanel({
                         {mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`}
                       </Button>
                     ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Custom STUN/TURN & Tracker Settings (In-Memory Only) */}
+              <div className="space-y-3 rounded-lg border border-border bg-zinc-950/70 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <Globe className="h-3.5 w-3.5 text-primary" />
+                    Custom Trackers &amp; TURN Relay (Optional — In-Memory Only)
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={handleApplyNetwork}
+                    className="h-7 gap-1.5 text-xs"
+                  >
+                    {networkApplied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        Applied
+                      </>
+                    ) : (
+                      "Apply & Reconnect"
+                    )}
+                  </Button>
+                </div>
+
+                <div className="grid gap-3 lg:grid-cols-2">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="custom-trackers-input"
+                      className="text-[11px] font-medium text-muted-foreground"
+                    >
+                      WebTorrent WebSocket Trackers (one `wss://` URL per line)
+                    </label>
+                    <textarea
+                      id="custom-trackers-input"
+                      rows={3}
+                      value={trackersText}
+                      onChange={(e) => setTrackersText(e.target.value)}
+                      className="w-full rounded-md border border-input bg-transparent px-3 py-1.5 font-mono text-xs text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="custom-turn-url"
+                        className="text-[11px] font-medium text-muted-foreground"
+                      >
+                        TURN / STUN URL (for strict cellular CGNAT)
+                      </label>
+                      <Input
+                        id="custom-turn-url"
+                        type="text"
+                        autoComplete="off"
+                        placeholder="turns:turn.cloudflare.com:5349?transport=tcp"
+                        value={turnUrl}
+                        onChange={(e) => setTurnUrl(e.target.value)}
+                        className="h-8 font-mono text-xs"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        type="text"
+                        autoComplete="off"
+                        placeholder="TURN username"
+                        aria-label="TURN username"
+                        value={turnUsername}
+                        onChange={(e) => setTurnUsername(e.target.value)}
+                        className="h-8 font-mono text-xs"
+                      />
+                      <Input
+                        type="password"
+                        autoComplete="off"
+                        placeholder="TURN credential"
+                        aria-label="TURN credential"
+                        value={turnCredential}
+                        onChange={(e) => setTurnCredential(e.target.value)}
+                        className="h-8 font-mono text-xs"
+                      />
+                    </div>
                   </div>
                 </div>
               </div>

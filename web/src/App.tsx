@@ -40,6 +40,7 @@ import {
 } from "@/p2p/diagnostics";
 import {
   DEFAULT_RAM_LIMIT_MIB,
+  type CustomNetworkConfig,
   type StreamPlayerController,
   type SwarmStatsSnapshot,
   computeSwarmSnapshot,
@@ -66,7 +67,9 @@ export function App() {
   const [unlockError, setUnlockError] = useState<string | null>(null);
 
   const [playerStatus, setPlayerStatus] = useState("Locked");
+  const [theaterMode, setTheaterMode] = useState(false);
   const [ramLimitMiB, setRamLimitMiB] = useState<number>(DEFAULT_RAM_LIMIT_MIB);
+  const [networkConfig, setNetworkConfig] = useState<CustomNetworkConfig>({});
   const [stats, setStats] = useState<SwarmStatsSnapshot>(() =>
     createInitialStats(DEFAULT_RAM_LIMIT_MIB)
   );
@@ -107,7 +110,11 @@ export function App() {
   }, [stopPlayerOnly]);
 
   const mountPlayer = useCallback(
-    (invite: DecryptedInvite, nextRamMiB: number) => {
+    (
+      invite: DecryptedInvite,
+      nextRamMiB: number,
+      nextNetwork: CustomNetworkConfig
+    ) => {
       const videoEl = videoRef.current;
       if (!videoEl) return;
 
@@ -116,6 +123,7 @@ export function App() {
 
       const controller = createStreamPlayer(videoEl, invite, {
         ramLimitMiB: nextRamMiB,
+        networkConfig: nextNetwork,
         onStatusChange: (status) => setPlayerStatus(status),
         onStatsUpdate: (nextStats) => {
           setStats(nextStats);
@@ -138,9 +146,9 @@ export function App() {
   // Mount player once player stage is visible and video element is attached
   useEffect(() => {
     if (viewMode === "player" && activeInviteRef.current && videoRef.current) {
-      mountPlayer(activeInviteRef.current, ramLimitMiB);
+      mountPlayer(activeInviteRef.current, ramLimitMiB, networkConfig);
     }
-  }, [viewMode, ramLimitMiB, mountPlayer]);
+  }, [viewMode, ramLimitMiB, networkConfig, mountPlayer]);
 
   const syncFromLocationHash = useCallback(() => {
     const inspected = inspectLocationHash(window.location.hash);
@@ -377,8 +385,17 @@ export function App() {
         </main>
       ) : (
         /* Player Stage */
-        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-5 sm:px-6">
-          <VideoPlayer videoRef={videoRef} stats={stats} />
+        <main
+          className={`mx-auto flex w-full flex-1 flex-col gap-4 py-5 ${
+            theaterMode ? "max-w-none px-2 sm:px-4" : "max-w-6xl px-4 sm:px-6"
+          }`}
+        >
+          <VideoPlayer
+            videoRef={videoRef}
+            stats={stats}
+            theaterMode={theaterMode}
+            onToggleTheaterMode={() => setTheaterMode((v) => !v)}
+          />
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-card/60 px-4 py-2 text-xs">
             <p role="status" aria-live="polite" className="text-foreground">
@@ -389,13 +406,15 @@ export function App() {
             </span>
           </div>
 
-          {/* Collapsible Bottom Swarm Drawer (qBittorrent-inspired piece bar + speed graph + RAM config) */}
+          {/* Collapsible Bottom Swarm Drawer (qBittorrent-inspired piece bar + speed graph + Peers + Config) */}
           <SwarmBottomPanel
             stats={stats}
             natWarning={natWarning}
             shareUrl={window.location.href}
             ramLimitMiB={ramLimitMiB}
+            networkConfig={networkConfig}
             onApplyRamLimit={handleApplyRamLimit}
+            onApplyNetworkConfig={setNetworkConfig}
           />
         </main>
       )}

@@ -6,6 +6,10 @@ import {
   type AttachedChokingController,
   type ChokingPolicyConfig,
 } from "../p2p/choking";
+import {
+  ManifestGossipBus,
+  createSignedManifestLoaderClass,
+} from "../p2p/manifestGossip";
 import { createLocalKeyLoaderClass, type LoaderConstructor } from "./keyLoader";
 
 export const DEFAULT_ANNOUNCE_TRACKERS: readonly string[] = [
@@ -62,6 +66,21 @@ export interface SwarmLogEntry {
   message: string;
 }
 
+export interface PeerTelemetryRow {
+  peerId: string;
+  bytesDownloadedFromPeer: number;
+  bytesUploadedToPeer: number;
+  connectedAt: number;
+  status: "grace" | "optimistic" | "active" | "choked";
+}
+
+export interface CustomNetworkConfig {
+  announceTrackers?: string[];
+  turnUrl?: string;
+  turnUsername?: string;
+  turnCredential?: string;
+}
+
 export interface SwarmStatsSnapshot {
   connectedPeers: number;
   chokedPeers: number;
@@ -76,6 +95,7 @@ export interface SwarmStatsSnapshot {
   peerConnectErrors: number;
   recentEvents: readonly SwarmLogEntry[];
   pieces: readonly SegmentPiece[];
+  peers: readonly PeerTelemetryRow[];
   ramLimitMiB: number;
   cachedBytesApprox: number;
   downloadBps: number;
@@ -92,6 +112,7 @@ export interface StreamPlayerCallbacks {
   onFatalError?: (message: string) => void;
   chokingPolicy?: Partial<ChokingPolicyConfig>;
   ramLimitMiB?: number;
+  networkConfig?: CustomNetworkConfig;
 }
 
 export function clampRamLimitMiB(value: number): number {
@@ -128,14 +149,40 @@ export function shouldBlockOldOriginHttpRequest(
   return latestSegmentId - seq > maxAgeSegments;
 }
 
+export function buildRtcConfig(networkConfig?: CustomNetworkConfig): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:global.stun.twilio.com:3478" },
+  ];
+  const turnUrl = networkConfig?.turnUrl?.trim();
+  if (turnUrl) {
+    const turnServer: RTCIceServer = { urls: turnUrl };
+    if (networkConfig?.turnUsername?.trim()) {
+      turnServer.username = networkConfig.turnUsername.trim();
+    }
+    if (networkConfig?.turnCredential) {
+      turnServer.credential = networkConfig.turnCredential;
+    }
+    iceServers.push(turnServer);
+  }
+  return { iceServers };
+}
+
 export function buildCoreP2PConfig(
   swarmId: string,
   ramLimitMiB: number = DEFAULT_RAM_LIMIT_MIB,
-  getLatestSegmentId?: () => number | null
+  getLatestSegmentId?: () => number | null,
+  networkConfig?: CustomNetworkConfig
 ) {
+  const trackers =
+    networkConfig?.announceTrackers && networkConfig.announceTrackers.length > 0
+      ? networkConfig.announceTrackers
+      : [...DEFAULT_ANNOUNCE_TRACKERS];
+
   return {
     swarmId,
-    announceTrackers: [...DEFAULT_ANNOUNCE_TRACKERS],
+    announceTrackers: trackers,
+    rtcConfig: buildRtcConfig(networkConfig),
     segmentMemoryStorageLimit: clampRamLimitMiB(ramLimitMiB),
     p2pDownloadTimeWindow: DEFAULT_BACK_BUFFER_SEC,
     // 10s chunks (~1.5-2.5 MB) need more headroom over WebRTC than 2s chunks.
@@ -168,6 +215,7 @@ export function computeSwarmSnapshot(
     peerConnectErrors?: number;
     recentEvents?: readonly SwarmLogEntry[];
     pieces?: readonly SegmentPiece[];
+    peers?: readonly PeerTelemetryRow[];
     ramLimitMiB?: number;
     cachedBytesApprox?: number;
     downloadBps?: number;
@@ -198,6 +246,7 @@ export function computeSwarmSnapshot(
     peerConnectErrors: diagnostics?.peerConnectErrors ?? 0,
     recentEvents: diagnostics?.recentEvents ?? [],
     pieces: diagnostics?.pieces ?? [],
+    peers: diagnostics?.peers ?? [],
     ramLimitMiB: diagnostics?.ramLimitMiB ?? DEFAULT_RAM_LIMIT_MIB,
     cachedBytesApprox: diagnostics?.cachedBytesApprox ?? 0,
     downloadBps: diagnostics?.downloadBps ?? 0,
@@ -355,6 +404,33 @@ export function createStreamPlayer(
     }
   };
 
+  let chokingRef: AttachedChokingController | null = null;
+
+  const getPeerRows = (): PeerTelemetryRow[] => {
+    if (!chokingRef) return [];
+    const now = Date.now();
+    const mgr = chokingRef.manager;
+    const graceMs = mgr.getPolicy().graceWindowMs;
+    const optimisticId = mgr.getOptimisticPeerId();
+    return mgr.getLedger().map((entry) => {
+      let status: PeerTelemetryRow["status"] = "active";
+      if (entry.isChoked) {
+        status = "choked";
+      } else if (optimisticId === entry.peerId) {
+        status = "optimistic";
+      } else if (now - entry.connectedAt < graceMs) {
+        status = "grace";
+      }
+      return {
+        peerId: entry.peerId,
+        bytesDownloadedFromPeer: entry.bytesDownloadedFromPeer,
+        bytesUploadedToPeer: entry.bytesUploadedToPeer,
+        connectedAt: entry.connectedAt,
+        status,
+      };
+    });
+  };
+
   const getStats = (): SwarmStatsSnapshot => {
     const pieces = getSortedPieces();
     const rawDownloaded = bytesDownloadedP2P + bytesDownloadedHttp;
@@ -373,6 +449,7 @@ export function createStreamPlayer(
         peerConnectErrors,
         recentEvents: [...recentEvents],
         pieces,
+        peers: getPeerRows(),
         ramLimitMiB,
         cachedBytesApprox: Math.min(rawDownloaded, ramLimitBytes),
         downloadBps: currentDownloadBps,
@@ -415,7 +492,12 @@ export function createStreamPlayer(
   }, 1000);
 
   const p2pEngine = new HlsJsP2PEngine({
-    core: buildCoreP2PConfig(invite.keys.swarmId, ramLimitMiB, () => latestSegmentId),
+    core: buildCoreP2PConfig(
+      invite.keys.swarmId,
+      ramLimitMiB,
+      () => latestSegmentId,
+      callbacks.networkConfig
+    ),
   });
 
   const choking = attachChokingToEngine(p2pEngine, callbacks.chokingPolicy, {
@@ -424,6 +506,7 @@ export function createStreamPlayer(
       emitStats();
     },
   });
+  chokingRef = choking;
 
   p2pEngine.addEventListener("onStreamAdded", ({ stream }) => {
     infoHash = stream.infoHash.slice(0, 8);
@@ -515,6 +598,21 @@ export function createStreamPlayer(
     emitStats();
   });
 
+  const manifestGossip = invite.manifestPubKey
+    ? new ManifestGossipBus(invite.keys.swarmId, invite.manifestPubKey, {
+        onVerified: (snap) => {
+          if (snap.source === "gossip") {
+            pushEvent("info", `Verified Ed25519 manifest #${snap.mediaSequence} via peer gossip`);
+            emitStats();
+          }
+        },
+        onRejected: (reason) => {
+          pushEvent("error", reason);
+          emitStats();
+        },
+      })
+    : null;
+
   const p2pHlsConfig = p2pEngine.getConfigForHlsJs();
   const getKey = () => (destroyed ? null : invite.keys.hlsMediaKey);
 
@@ -528,10 +626,14 @@ export function createStreamPlayer(
     p2pHlsConfig.fLoader as LoaderConstructor,
     getKey
   );
+  const WrappedPlaylistLoader = createSignedManifestLoaderClass(
+    p2pHlsConfig.pLoader as LoaderConstructor,
+    manifestGossip
+  );
 
   const hlsConfig: Partial<HlsConfig> = {
     lowLatencyMode: p2pHlsConfig.lowLatencyMode,
-    pLoader: p2pHlsConfig.pLoader as HlsConfig["pLoader"],
+    pLoader: WrappedPlaylistLoader as unknown as HlsConfig["pLoader"],
     fLoader: WrappedFragmentLoader as unknown as HlsConfig["fLoader"],
     loader: WrappedDefaultLoader as unknown as HlsConfig["loader"],
     liveSyncDurationCount: LIVE_SYNC_DURATION_COUNT,
@@ -619,6 +721,7 @@ export function createStreamPlayer(
       }
       destroyed = true;
       clearInterval(sampleTimer);
+      manifestGossip?.destroy();
       connectedPeerIds.clear();
       try {
         choking.destroy();

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"net"
 	"net/http"
@@ -12,18 +13,24 @@ import (
 	"sync"
 	"time"
 
+	spcrypto "github.com/BiosPlus/streampeer/host/internal/crypto"
 	"golang.org/x/time/rate"
 )
+
+// ManifestSigHeader carries the unpadded Base64URL Ed25519 signature over the
+// exact stream.m3u8 response body bytes.
+const ManifestSigHeader = "X-StreamPeer-Sig"
 
 // Options configures the rate-limited HLS HTTP origin server.
 type Options struct {
 	ListenAddr              string
 	HLSDir                  string
-	RateLimitSegmentsPerMin int           // default 6
-	RateLimitBurst          int           // default 2
-	ManifestRatePerSec      float64       // default 1.0
-	ManifestBurst           int           // default 3
-	LimiterTTL              time.Duration // default 5m
+	RateLimitSegmentsPerMin int                // default 24
+	RateLimitBurst          int                // default 6
+	ManifestRatePerSec      float64            // default 1.0
+	ManifestBurst           int                // default 3
+	LimiterTTL              time.Duration      // default 5m
+	ManifestSigner          ed25519.PrivateKey // optional Ed25519 key for signing .m3u8
 }
 
 type ipLimiterEntry struct {
@@ -178,6 +185,19 @@ func (s *OriginServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if isManifest {
 		w.Header().Set("Cache-Control", "no-cache, no-store")
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		if len(s.opts.ManifestSigner) == ed25519.PrivateKeySize {
+			body, err := os.ReadFile(fullPath)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set(ManifestSigHeader, spcrypto.SignManifest(s.opts.ManifestSigner, body))
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(body)
+			}
+			return
+		}
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=60")
 		if ext == ".ts" {
@@ -194,7 +214,7 @@ func setCORSHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Range, Origin, Accept")
-	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range")
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, "+ManifestSigHeader)
 }
 
 // ExtractClientIP determines the client IP from CF-Connecting-IP, X-Forwarded-For, or RemoteAddr.

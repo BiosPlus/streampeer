@@ -112,6 +112,7 @@ function createEmptyStats(nowMs: number = Date.now()): SwarmStatsSnapshot {
     peerConnectErrors: 0,
     recentEvents: [],
     pieces: [],
+    peers: [],
     ramLimitMiB: 512,
     cachedBytesApprox: 0,
     downloadBps: 0,

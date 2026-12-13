@@ -112,7 +112,7 @@ describe("StreamPeer v1 cross-language crypto", () => {
   it("rejects unsupported protocol version with InvalidFragmentError", async () => {
     const vec = CANONICAL_VECTORS[0]!;
     const raw = decodeBase64Url(vec.fragment);
-    raw[0] = 0x02;
+    raw[0] = 0x99;
     const badVersion = encodeBase64Url(raw);
 
     await expect(decryptInvite(vec.passphrase, badVersion)).rejects.toThrow(

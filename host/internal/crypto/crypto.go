@@ -80,9 +80,10 @@ type DerivedKeys struct {
 
 // DecryptedInvite holds the decrypted origin URL and all derived session keys.
 type DecryptedInvite struct {
-	OriginURL string
-	Salt      []byte
-	Keys      DerivedKeys
+	OriginURL      string
+	Salt           []byte
+	Keys           DerivedKeys
+	ManifestPubKey []byte // 32-byte Ed25519 public key for v2 invites (nil for v1)
 }
 
 // GenerateSalt returns a cryptographically secure random 16-byte salt.
@@ -207,7 +208,8 @@ func DecryptInvite(passphrase, fragment string) (DecryptedInvite, error) {
 		return DecryptedInvite{}, ErrInvalidFragment
 	}
 
-	if raw[0] != Version {
+	version := raw[0]
+	if version != Version && version != VersionV2 {
 		return DecryptedInvite{}, ErrInvalidFragment
 	}
 
@@ -215,7 +217,18 @@ func DecryptInvite(passphrase, fragment string) (DecryptedInvite, error) {
 	copy(salt, raw[1:1+SaltSize])
 
 	iv := raw[1+SaltSize : 1+SaltSize+IVSize]
-	ciphertext := raw[1+SaltSize+IVSize:]
+	var manifestPubKey []byte
+	var ciphertext []byte
+	if version == VersionV2 {
+		if len(raw) < MinPayloadSizeV2 {
+			return DecryptedInvite{}, ErrInvalidFragment
+		}
+		manifestPubKey = make([]byte, Ed25519PubKeySize)
+		copy(manifestPubKey, raw[1+SaltSize+IVSize:1+SaltSize+IVSize+Ed25519PubKeySize])
+		ciphertext = raw[1+SaltSize+IVSize+Ed25519PubKeySize:]
+	} else {
+		ciphertext = raw[1+SaltSize+IVSize:]
+	}
 
 	keys, err := DeriveKeys(passphrase, salt)
 	if err != nil {
@@ -241,8 +254,9 @@ func DecryptInvite(passphrase, fragment string) (DecryptedInvite, error) {
 	}
 
 	return DecryptedInvite{
-		OriginURL: string(plaintext),
-		Salt:      salt,
-		Keys:      keys,
+		OriginURL:      string(plaintext),
+		Salt:           salt,
+		Keys:           keys,
+		ManifestPubKey: manifestPubKey,
 	}, nil
 }
