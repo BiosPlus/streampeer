@@ -11,7 +11,7 @@ on:
 jobs:
   go-test:
     name: Go Vet & Test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     defaults:
       run:
         working-directory: host
@@ -33,7 +33,7 @@ jobs:
 
   web-ci:
     name: Web Typecheck, Test & Build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     defaults:
       run:
         working-directory: web
