@@ -47,10 +47,10 @@ func New(opts Options) (*OriginServer, error) {
 		return nil, errors.New("HLSDir is required")
 	}
 	if opts.RateLimitSegmentsPerMin <= 0 {
-		opts.RateLimitSegmentsPerMin = 6
+		opts.RateLimitSegmentsPerMin = 35
 	}
 	if opts.RateLimitBurst <= 0 {
-		opts.RateLimitBurst = 2
+		opts.RateLimitBurst = 6
 	}
 	if opts.ManifestRatePerSec <= 0 {
 		opts.ManifestRatePerSec = 1.0

@@ -54,8 +54,8 @@ services:
       - EGRESS_MODE=${EGRESS_MODE:-quicktunnel}
       - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
       - ZROK_ENABLE_TOKEN=${ZROK_ENABLE_TOKEN:-}
-      - RATE_LIMIT_SEGMENTS_PER_MIN=${RATE_LIMIT_SEGMENTS_PER_MIN:-6}
-      - RATE_LIMIT_BURST=${RATE_LIMIT_BURST:-2}
+      - RATE_LIMIT_SEGMENTS_PER_MIN=${RATE_LIMIT_SEGMENTS_PER_MIN:-35}
+      - RATE_LIMIT_BURST=${RATE_LIMIT_BURST:-6}
     read_only: true
     tmpfs:
       - /dev/shm/streampeer:size=256m,mode=0700

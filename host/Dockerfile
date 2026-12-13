@@ -29,7 +29,7 @@ ENV RTMP_LISTEN="127.0.0.1:1935" \
     HLS_DIR="/dev/shm/streampeer" \
     VIEWER_BASE_URL="https://streampeer.pages.dev" \
     EGRESS_MODE="quicktunnel" \
-    RATE_LIMIT_SEGMENTS_PER_MIN="6" \
-    RATE_LIMIT_BURST="2"
+    RATE_LIMIT_SEGMENTS_PER_MIN="35" \
+    RATE_LIMIT_BURST="6"
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
