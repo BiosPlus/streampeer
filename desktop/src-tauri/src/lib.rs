@@ -23,7 +23,7 @@ use crate::{
     pipeline::{
         binary_exists, cleanup_hls_dir, default_ram_disk_dir, is_ram_backed_dir, prepare_hls_dir,
         spawn_rtmp_ffmpeg, spawn_screencast_ffmpeg, spawn_ytdlp_pipeline, start_cloudflared_tunnel,
-        LogEvent, YtdlpOptions,
+        unmount_macos_ram_disk, LogEvent, YtdlpOptions,
     },
     vpn::{
         connect_vpn as vpn_connect_impl, redact_secret_url, wipe_vpn_shm_dir, ActiveVpn,
@@ -144,9 +144,32 @@ impl ManagedChild {
     }
 }
 
+struct RamDiskGuard {
+    device: Option<String>,
+}
+
+impl RamDiskGuard {
+    fn new(device: Option<String>) -> Self {
+        Self { device }
+    }
+
+    fn take(mut self) -> Option<String> {
+        self.device.take()
+    }
+}
+
+impl Drop for RamDiskGuard {
+    fn drop(&mut self) {
+        if let Some(dev) = self.device.take() {
+            unmount_macos_ram_disk(Some(&dev));
+        }
+    }
+}
+
 struct ActiveSession {
     info: SessionInfo,
     hls_dir: PathBuf,
+    ram_disk_device: Option<String>,
     hls_media_key: [u8; 16],
     origin: Option<RunningOrigin>,
     p2p_seeder: Option<Arc<RunningP2PSeeder>>,
@@ -187,6 +210,7 @@ impl ActiveSession {
         }
         self.log_task.abort();
         cleanup_hls_dir(&self.hls_dir);
+        unmount_macos_ram_disk(self.ram_disk_device.as_deref());
     }
 }
 
@@ -412,17 +436,44 @@ async fn start_broadcast(
         ),
     ));
 
-    let hls_dir = default_ram_disk_dir();
-    if !is_ram_backed_dir(&hls_dir) {
-        let _ = log_tx.send(LogEvent::now(
-            "host",
-            "warn",
-            format!(
-                "SECURITY WARNING: /dev/shm RAM disk unavailable — falling back to disk-backed directory ({}). Encrypted segments and AES-128 key may touch disk.",
-                hls_dir.display()
-            ),
-        ));
-    }
+    #[cfg(target_os = "macos")]
+    let (hls_dir, ram_disk_guard) = match crate::pipeline::mount_macos_ram_disk() {
+        Ok((dir, dev)) => {
+            let _ = log_tx.send(LogEvent::now(
+                "host",
+                "info",
+                format!("Mounted 256 MiB macOS RAM disk at {}", dir.display()),
+            ));
+            (dir, RamDiskGuard::new(dev))
+        }
+        Err(err) => {
+            let fallback = std::env::temp_dir().join("streampeer-desktop");
+            let _ = log_tx.send(LogEvent::now(
+                "host",
+                "warn",
+                format!(
+                    "SECURITY WARNING: Failed to mount macOS RAM disk ({err}) — falling back to disk-backed directory ({}). Encrypted segments and AES-128 key may touch disk.",
+                    fallback.display()
+                ),
+            ));
+            (fallback, RamDiskGuard::new(None))
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (hls_dir, ram_disk_guard) = {
+        let dir = default_ram_disk_dir();
+        if !is_ram_backed_dir(&dir) {
+            let _ = log_tx.send(LogEvent::now(
+                "host",
+                "warn",
+                format!(
+                    "SECURITY WARNING: /dev/shm RAM disk unavailable — falling back to disk-backed directory ({}). Encrypted segments and AES-128 key may touch disk.",
+                    dir.display()
+                ),
+            ));
+        }
+        (dir, RamDiskGuard::new(None))
+    };
     let salt = generate_salt();
     let signing_key = generate_manifest_signer();
     let pub_key_bytes = signing_key.verifying_key().to_bytes();
@@ -661,6 +712,7 @@ async fn start_broadcast(
     *state.session.lock().await = Some(ActiveSession {
         info: info.clone(),
         hls_dir,
+        ram_disk_device: ram_disk_guard.take(),
         hls_media_key: keys.hls_media_key,
         origin: Some(origin),
         p2p_seeder,
@@ -807,6 +859,7 @@ pub fn run() {
                         v.disconnect().await;
                     }
                     wipe_vpn_shm_dir();
+                    unmount_macos_ram_disk(None);
                 });
             }
         })

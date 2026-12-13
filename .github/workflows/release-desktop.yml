@@ -1,4 +1,4 @@
-name: Release Desktop (Linux)
+name: Release Desktop (Linux & macOS)
 
 on:
   push:
@@ -94,6 +94,83 @@ jobs:
           path: release-assets/*
 
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          draft: false
+
+  build-macos:
+    name: Build macOS Universal Package (.dmg, .app)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Rust stable toolchain (Universal macOS targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Install desktop frontend dependencies
+        run: npm --prefix desktop ci
+
+      - name: Typecheck desktop frontend
+        run: npm --prefix desktop run typecheck
+
+      - name: Run desktop Rust tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+      - name: Build Tauri macOS Universal bundles (.dmg, .app)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          projectPath: desktop
+          args: --target universal-apple-darwin --bundles dmg,app
+
+      - name: Stage macOS release artifacts and generate SHA256SUMS-macos.txt
+        run: |
+          mkdir -p release-assets
+          cp desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg release-assets/
+          tar -czf release-assets/StreamPeer-Broadcaster-universal-macos.app.tar.gz \
+            -C desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos \
+            "StreamPeer Broadcaster.app"
+
+          (
+            cd release-assets
+            shasum -a 256 *.dmg *.tar.gz > SHA256SUMS-macos.txt
+          )
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS-macos.txt
+
+      - name: Upload macOS workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: streampeer-desktop-macos-universal
+          path: release-assets/*
+
+      - name: Publish macOS assets to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:

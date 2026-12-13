@@ -17,6 +17,11 @@ pub const LOCAL_KEY_URI: &str = "streampeer://local";
 const KEY_FILE_NAME: &str = ".streampeer.key";
 const KEYINFO_FILE_NAME: &str = ".streampeer.keyinfo";
 
+pub const MACOS_RAM_VOLUME_NAME: &str = "StreamPeerRAM";
+pub const MACOS_RAM_MOUNT_ROOT: &str = "/Volumes/StreamPeerRAM";
+#[cfg(target_os = "macos")]
+const MACOS_RAM_SECTORS: &str = "ram://524288"; // 256 MiB (524288 * 512 bytes)
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEvent {
@@ -38,17 +43,135 @@ impl LogEvent {
 }
 
 pub fn default_ram_disk_dir() -> PathBuf {
-    if Path::new("/dev/shm").exists() {
-        PathBuf::from("/dev/shm/streampeer-desktop")
-    } else {
-        std::env::temp_dir().join("streampeer-desktop")
+    #[cfg(target_os = "macos")]
+    {
+        PathBuf::from(MACOS_RAM_MOUNT_ROOT).join("streampeer-desktop")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if Path::new("/dev/shm").exists() {
+            PathBuf::from("/dev/shm/streampeer-desktop")
+        } else {
+            std::env::temp_dir().join("streampeer-desktop")
+        }
     }
 }
 
-/// Returns true when `dir` is located on Linux tmpfs RAM-backed `/dev/shm`.
+/// Returns true when `dir` is located on Linux tmpfs `/dev/shm` or the mounted
+/// macOS RAM disk volume (`/Volumes/StreamPeerRAM`).
 pub fn is_ram_backed_dir(dir: &Path) -> bool {
-    dir.starts_with("/dev/shm")
+    dir.starts_with("/dev/shm") || dir.starts_with(MACOS_RAM_MOUNT_ROOT)
 }
+
+/// Extracts the `/dev/diskN` device identifier from `hdiutil attach -nomount` output.
+pub fn parse_hdiutil_device(stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("/dev/disk"))
+        .and_then(|line| line.split_whitespace().next())
+        .map(str::to_string)
+}
+
+/// Mounts a 256 MiB RAM disk on macOS at `/Volumes/StreamPeerRAM` via `hdiutil`
+/// and `diskutil`, returning `(hls_dir, Some(device_path))`.
+///
+/// On non-macOS platforms this is a no-op returning `(default_ram_disk_dir(), None)`.
+#[cfg(target_os = "macos")]
+pub fn mount_macos_ram_disk() -> Result<(PathBuf, Option<String>), String> {
+    let mount_root = Path::new(MACOS_RAM_MOUNT_ROOT);
+    let hls_dir = mount_root.join("streampeer-desktop");
+    if mount_root.exists() {
+        return Ok((hls_dir, Some(MACOS_RAM_MOUNT_ROOT.to_string())));
+    }
+
+    let attach = std::process::Command::new("hdiutil")
+        .args(["attach", "-nomount", MACOS_RAM_SECTORS])
+        .output()
+        .map_err(|e| format!("hdiutil attach failed: {e}"))?;
+
+    if !attach.status.success() {
+        let stderr = String::from_utf8_lossy(&attach.stderr);
+        return Err(format!("hdiutil attach exited {}: {}", attach.status, stderr.trim()));
+    }
+
+    let stdout = String::from_utf8_lossy(&attach.stdout);
+    let device = parse_hdiutil_device(&stdout)
+        .ok_or_else(|| format!("unexpected hdiutil output: {}", stdout.trim()))?;
+
+    let erase_apfs = std::process::Command::new("diskutil")
+        .args(["erasevolume", "APFS", MACOS_RAM_VOLUME_NAME, &device])
+        .output();
+
+    let formatted = match erase_apfs {
+        Ok(out) if out.status.success() => true,
+        _ => {
+            // Fallback to HFS+ if APFS erasevolume is unavailable on the host
+            match std::process::Command::new("diskutil")
+                .args(["erasevolume", "HFS+", MACOS_RAM_VOLUME_NAME, &device])
+                .output()
+            {
+                Ok(out) if out.status.success() => true,
+                Ok(out) => {
+                    let _ = std::process::Command::new("hdiutil")
+                        .args(["detach", "-force", &device])
+                        .status();
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    return Err(format!(
+                        "diskutil erasevolume failed ({}): {}",
+                        out.status,
+                        stderr.trim()
+                    ));
+                }
+                Err(e) => {
+                    let _ = std::process::Command::new("hdiutil")
+                        .args(["detach", "-force", &device])
+                        .status();
+                    return Err(format!("diskutil erasevolume failed: {e}"));
+                }
+            }
+        }
+    };
+
+    if !formatted || !mount_root.exists() {
+        let _ = std::process::Command::new("hdiutil")
+            .args(["detach", "-force", &device])
+            .status();
+        return Err(format!(
+            "RAM disk formatted on {device} but {MACOS_RAM_MOUNT_ROOT} was not mounted"
+        ));
+    }
+
+    Ok((hls_dir, Some(device)))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn mount_macos_ram_disk() -> Result<(PathBuf, Option<String>), String> {
+    Ok((default_ram_disk_dir(), None))
+}
+
+/// Detaches the macOS RAM disk device or `/Volumes/StreamPeerRAM` mount point.
+/// No-op on non-macOS platforms.
+#[cfg(target_os = "macos")]
+pub fn unmount_macos_ram_disk(device_or_mount: Option<&str>) {
+    let target = match device_or_mount {
+        Some(t) if !t.trim().is_empty() => t,
+        _ => {
+            if !Path::new(MACOS_RAM_MOUNT_ROOT).exists() {
+                return;
+            }
+            MACOS_RAM_MOUNT_ROOT
+        }
+    };
+    let _ = std::process::Command::new("hdiutil")
+        .args(["detach", "-force", target])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn unmount_macos_ram_disk(_device_or_mount: Option<&str>) {}
 
 fn set_owner_only_perms(path: &Path, is_dir: bool) -> Result<(), String> {
     #[cfg(unix)]
@@ -155,8 +278,9 @@ fn find_binary_in_dirs(
     exe_dir: Option<&Path>,
     home_dir: Option<&Path>,
     path_env: Option<&std::ffi::OsStr>,
+    extra_dirs: &[&Path],
 ) -> Option<PathBuf> {
-    // 1. Bundled sidecar next to the executable:
+    // 1. Bundled sidecar next to the executable (including .app/Contents/MacOS/):
     //    - <exe_dir>/bin/<name>
     //    - <exe_dir>/<name>-<target-triple>
     //    - <exe_dir>/<name>
@@ -195,15 +319,41 @@ fn find_binary_in_dirs(
         }
     }
 
+    // 4. Platform-specific fallback directories (e.g. macOS Homebrew paths
+    //    when launched from Finder/Dock with a minimal default PATH).
+    for dir in extra_dirs {
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
     None
+}
+
+fn platform_extra_bin_dirs() -> &'static [&'static Path] {
+    #[cfg(target_os = "macos")]
+    {
+        &[
+            // Apple Silicon Homebrew
+            Path::new("/opt/homebrew/bin"),
+            // Intel Homebrew / local installs
+            Path::new("/usr/local/bin"),
+        ]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        &[]
+    }
 }
 
 /// Resolves an external runtime binary (`ffmpeg`, `cloudflared`, `yt-dlp`,
 /// `openvpn`, `wg-quick`) by checking:
 /// 1. Bundled sidecar next to the executable (`exe_dir/bin/<name>`,
-///    `exe_dir/<name>-<triple>`, or `exe_dir/<name>`)
+///    `exe_dir/<name>-<triple>`, or `exe_dir/<name>`, including `.app/Contents/MacOS/`)
 /// 2. User-local `~/.local/bin/<name>`
 /// 3. System `PATH`
+/// 4. On macOS: Homebrew paths (`/opt/homebrew/bin`, `/usr/local/bin`)
 ///
 /// Falls back to `PathBuf::from(name)` when not found so callers still receive
 /// standard OS spawn diagnostics.
@@ -219,6 +369,7 @@ pub fn resolve_binary(name: &str) -> PathBuf {
         exe_dir.as_deref(),
         home_dir.as_deref(),
         path_env.as_deref(),
+        platform_extra_bin_dirs(),
     )
     .unwrap_or_else(|| PathBuf::from(name))
 }
@@ -235,6 +386,7 @@ pub fn binary_exists(name: &str) -> bool {
         exe_dir.as_deref(),
         home_dir.as_deref(),
         path_env.as_deref(),
+        platform_extra_bin_dirs(),
     )
     .is_some()
 }
@@ -1015,19 +1167,32 @@ mod tests {
         let local_bin = home_dir.join(".local").join("bin").join("ffmpeg");
         let sys_dir = root.join("sysbin");
         let sys_bin = sys_dir.join("ffmpeg");
+        let brew_arm_dir = root.join("opt/homebrew/bin");
+        let brew_arm_bin = brew_arm_dir.join("ffmpeg");
+        let brew_intel_dir = root.join("usr/local/bin");
+        let brew_intel_bin = brew_intel_dir.join("ffmpeg");
 
-        for p in [&bundled_bin, &local_bin, &sys_bin] {
+        for p in [
+            &bundled_bin,
+            &local_bin,
+            &sys_bin,
+            &brew_arm_bin,
+            &brew_intel_bin,
+        ] {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, b"#!/bin/sh\n").unwrap();
             std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
-        // 1. Bundled exe_dir/bin/<name> wins over ~/.local/bin and PATH
+        let extra_dirs = [brew_arm_dir.as_path(), brew_intel_dir.as_path()];
+
+        // 1. Bundled exe_dir/bin/<name> wins over ~/.local/bin, PATH, and Homebrew
         let found = find_binary_in_dirs(
             "ffmpeg",
             Some(&exe_dir),
             Some(&home_dir),
             Some(sys_dir.as_os_str()),
+            &extra_dirs,
         );
         assert_eq!(found, Some(bundled_bin.clone()));
 
@@ -1038,6 +1203,7 @@ mod tests {
             Some(&exe_dir),
             Some(&home_dir),
             Some(sys_dir.as_os_str()),
+            &extra_dirs,
         );
         assert_eq!(found, Some(local_bin.clone()));
 
@@ -1048,19 +1214,65 @@ mod tests {
             Some(&exe_dir),
             Some(&home_dir),
             Some(sys_dir.as_os_str()),
+            &extra_dirs,
         );
         assert_eq!(found, Some(sys_bin.clone()));
 
-        // 4. Non-executable file is ignored
+        // 4. Non-executable PATH file is ignored and falls back to Apple Silicon Homebrew
         std::fs::set_permissions(&sys_bin, std::fs::Permissions::from_mode(0o644)).unwrap();
         let found = find_binary_in_dirs(
             "ffmpeg",
             Some(&exe_dir),
             Some(&home_dir),
             Some(sys_dir.as_os_str()),
+            &extra_dirs,
+        );
+        assert_eq!(found, Some(brew_arm_bin.clone()));
+
+        // 5. Removing Apple Silicon Homebrew falls back to Intel Homebrew
+        std::fs::remove_file(&brew_arm_bin).unwrap();
+        let found = find_binary_in_dirs(
+            "ffmpeg",
+            Some(&exe_dir),
+            Some(&home_dir),
+            Some(sys_dir.as_os_str()),
+            &extra_dirs,
+        );
+        assert_eq!(found, Some(brew_intel_bin.clone()));
+
+        // 6. Removing Intel Homebrew yields None
+        std::fs::remove_file(&brew_intel_bin).unwrap();
+        let found = find_binary_in_dirs(
+            "ffmpeg",
+            Some(&exe_dir),
+            Some(&home_dir),
+            Some(sys_dir.as_os_str()),
+            &extra_dirs,
         );
         assert_eq!(found, None);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_hdiutil_device_extracts_disk_path() {
+        assert_eq!(
+            parse_hdiutil_device("/dev/disk4          \t\n"),
+            Some("/dev/disk4".to_string())
+        );
+        assert_eq!(
+            parse_hdiutil_device("  /dev/disk7   FDisk_partition_scheme\n"),
+            Some("/dev/disk7".to_string())
+        );
+        assert_eq!(parse_hdiutil_device("hdiutil: attach failed\n"), None);
+    }
+
+    #[test]
+    fn is_ram_backed_dir_recognizes_linux_shm_and_macos_ram_volume() {
+        assert!(is_ram_backed_dir(Path::new("/dev/shm/streampeer-desktop")));
+        assert!(is_ram_backed_dir(Path::new(
+            "/Volumes/StreamPeerRAM/streampeer-desktop"
+        )));
+        assert!(!is_ram_backed_dir(Path::new("/tmp/streampeer-desktop")));
     }
 }
