@@ -19,6 +19,7 @@ import {
   VolumeX,
   Film,
 } from "lucide-react";
+import { HostPreviewCard } from "@/components/HostPreviewCard";
 import type {
   EgressMode,
   ScreencastStatus,
@@ -71,6 +72,8 @@ interface BroadcastSourceTabProps {
   ytdlpExtraArgs: string;
   onYtdlpExtraArgsChange: (args: string) => void;
   session: SessionInfo | null;
+  previewEnabled: boolean;
+  onPreviewEnabledChange: (enabled: boolean) => void;
   screencastStream: MediaStream | null;
   screencastStatus: ScreencastStatus;
   onStartScreenCapture: () => void;
@@ -140,6 +143,8 @@ export function BroadcastSourceTab({
   ytdlpExtraArgs,
   onYtdlpExtraArgsChange,
   session,
+  previewEnabled,
+  onPreviewEnabledChange,
   screencastStream,
   screencastStatus,
   onStartScreenCapture,
@@ -189,6 +194,15 @@ export function BroadcastSourceTab({
 
   return (
     <div className="space-y-5">
+      {/* Live Host Stream Preview (exact encrypted HLS output) */}
+      {isRunning && session?.running && (
+        <HostPreviewCard
+          session={session}
+          enabled={previewEnabled}
+          onEnabledChange={onPreviewEnabledChange}
+        />
+      )}
+
       {/* Row 1: Security & Egress + HLS Tuning */}
       <div className="grid gap-4 lg:grid-cols-12">
         {/* Passphrase & Egress */}

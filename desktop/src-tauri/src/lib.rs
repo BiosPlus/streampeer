@@ -6,6 +6,7 @@ pub mod vpn;
 
 use std::{path::PathBuf, sync::Arc};
 
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
@@ -13,6 +14,7 @@ use tokio::{
     sync::{mpsc, oneshot, Mutex},
     task::JoinHandle,
 };
+use zeroize::Zeroize;
 
 use crate::{
     crypto::{encrypt_invite_v2, generate_manifest_signer, generate_salt},
@@ -145,6 +147,7 @@ impl ManagedChild {
 struct ActiveSession {
     info: SessionInfo,
     hls_dir: PathBuf,
+    hls_media_key: [u8; 16],
     origin: Option<RunningOrigin>,
     p2p_seeder: Option<Arc<RunningP2PSeeder>>,
     metrics: Arc<OriginMetrics>,
@@ -155,8 +158,15 @@ struct ActiveSession {
     log_task: JoinHandle<()>,
 }
 
+impl Drop for ActiveSession {
+    fn drop(&mut self) {
+        self.hls_media_key.zeroize();
+    }
+}
+
 impl ActiveSession {
     async fn stop(mut self) {
+        self.hls_media_key.zeroize();
         self.stats_task.abort();
         if let Some(seeder) = self.p2p_seeder.take() {
             if let Ok(owned) = Arc::try_unwrap(seeder) {
@@ -651,6 +661,7 @@ async fn start_broadcast(
     *state.session.lock().await = Some(ActiveSession {
         info: info.clone(),
         hls_dir,
+        hls_media_key: keys.hls_media_key,
         origin: Some(origin),
         p2p_seeder,
         metrics,
@@ -675,6 +686,14 @@ async fn stop_broadcast(app: AppHandle, state: State<'_, AppState>) -> Result<()
         let _ = app.emit("streampeer://stats", BroadcasterStats::default());
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn get_preview_key(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let guard = state.session.lock().await;
+    Ok(guard
+        .as_ref()
+        .map(|sess| BASE64_STANDARD.encode(sess.hls_media_key)))
 }
 
 #[tauri::command]
@@ -767,6 +786,7 @@ pub fn run() {
             generate_passphrase,
             start_broadcast,
             stop_broadcast,
+            get_preview_key,
             get_stats,
             run_terminal_command,
             connect_vpn,

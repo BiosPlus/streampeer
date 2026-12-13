@@ -362,6 +362,28 @@ pub fn is_allowed_screencast_origin(origin: &str) -> bool {
         || host.eq_ignore_ascii_case("tauri.localhost")
 }
 
+/// Identifies direct loopback requests coming from the local Tauri desktop host
+/// preview player (never proxied through `cloudflared` or external viewers) so
+/// local preview polling does not trip `OriginMetrics` 429 rate limits or
+/// inflate viewer `activePeers` / `bytesSentTotal` stats.
+pub fn is_host_preview_request(remote: SocketAddr, headers: &HeaderMap) -> bool {
+    if !remote.ip().is_loopback() {
+        return false;
+    }
+    if headers.contains_key("cf-connecting-ip") || headers.contains_key("x-forwarded-for") {
+        return false;
+    }
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let trimmed = origin.trim();
+    trimmed.eq_ignore_ascii_case("tauri://localhost")
+        || trimmed.eq_ignore_ascii_case("http://tauri.localhost")
+        || trimmed.eq_ignore_ascii_case("https://tauri.localhost")
+        || trimmed.eq_ignore_ascii_case("http://localhost:1420")
+        || trimmed.eq_ignore_ascii_case("http://127.0.0.1:1420")
+}
+
 async fn serve_hls_file(
     State(state): State<ServerState>,
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
@@ -385,22 +407,26 @@ async fn serve_hls_file(
         return resp;
     }
 
-    state.metrics.total_requests.fetch_add(1, Ordering::Relaxed);
-    if is_manifest {
-        state.metrics.manifest_requests.fetch_add(1, Ordering::Relaxed);
-    } else {
-        state.metrics.segment_requests.fetch_add(1, Ordering::Relaxed);
-    }
+    let is_host_preview = is_host_preview_request(remote, &headers);
 
-    let client_ip = extract_client_ip(&headers, remote);
-    if !state.metrics.allow(&client_ip, is_manifest) {
-        state.metrics.rate_limited_429.fetch_add(1, Ordering::Relaxed);
-        let mut resp = (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded: use P2P swarm")
-            .into_response();
-        apply_cors_headers(resp.headers_mut());
-        resp.headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("10"));
-        return resp;
+    if !is_host_preview {
+        state.metrics.total_requests.fetch_add(1, Ordering::Relaxed);
+        if is_manifest {
+            state.metrics.manifest_requests.fetch_add(1, Ordering::Relaxed);
+        } else {
+            state.metrics.segment_requests.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let client_ip = extract_client_ip(&headers, remote);
+        if !state.metrics.allow(&client_ip, is_manifest) {
+            state.metrics.rate_limited_429.fetch_add(1, Ordering::Relaxed);
+            let mut resp = (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded: use P2P swarm")
+                .into_response();
+            apply_cors_headers(resp.headers_mut());
+            resp.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("10"));
+            return resp;
+        }
     }
 
     let full_path = state.hls_dir.join(&filename);
@@ -411,7 +437,7 @@ async fn serve_hls_file(
     };
 
     let len = bytes.len() as u64;
-    if method != Method::HEAD {
+    if method != Method::HEAD && !is_host_preview {
         state
             .metrics
             .bytes_sent_total
@@ -536,5 +562,36 @@ mod tests {
 
         let external: SocketAddr = "198.51.100.9:54321".parse().unwrap();
         assert_eq!(extract_client_ip(&headers, external), "198.51.100.9");
+    }
+
+    #[test]
+    fn host_preview_request_matches_only_direct_desktop_loopback() {
+        let loopback: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+        let external: SocketAddr = "198.51.100.9:54321".parse().unwrap();
+
+        for allowed in [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+            "http://localhost:1420",
+            "http://127.0.0.1:1420",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ORIGIN, HeaderValue::from_static(allowed));
+            assert!(is_host_preview_request(loopback, &headers));
+            assert!(!is_host_preview_request(external, &headers));
+
+            // Proxied requests via cloudflared must NOT bypass metrics/rate limits
+            headers.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.5"));
+            assert!(!is_host_preview_request(loopback, &headers));
+        }
+
+        // Local web viewer origin should still be counted as a real viewer
+        let mut viewer_headers = HeaderMap::new();
+        viewer_headers.insert(header::ORIGIN, HeaderValue::from_static("http://localhost:5173"));
+        assert!(!is_host_preview_request(loopback, &viewer_headers));
+
+        // Missing origin is not treated as host preview
+        assert!(!is_host_preview_request(loopback, &HeaderMap::new()));
     }
 }

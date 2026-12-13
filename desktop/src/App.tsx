@@ -200,6 +200,7 @@ export function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [tunnelCooldownSec, setTunnelCooldownSec] = useState(0);
+  const [previewEnabled, setPreviewEnabled] = useState(true);
 
   // Screencast capture & WebSocket/MediaRecorder pipeline state
   const [screencastStream, setScreencastStream] = useState<MediaStream | null>(null);
@@ -1170,6 +1171,8 @@ export function App() {
               ytdlpExtraArgs={ytdlpExtraArgs}
               onYtdlpExtraArgsChange={setYtdlpExtraArgs}
               session={session}
+              previewEnabled={previewEnabled}
+              onPreviewEnabledChange={setPreviewEnabled}
               screencastStream={screencastStream}
               screencastStatus={screencastStatus}
               onStartScreenCapture={() => void acquireScreenCapture()}
