@@ -26,7 +26,48 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
-    "icon": []
+    "targets": ["appimage", "deb", "rpm"],
+    "publisher": "BiosPlus",
+    "homepage": "https://github.com/BiosPlus/streampeer",
+    "license": "MIT",
+    "category": "Video",
+    "shortDescription": "Zero-knowledge P2P encrypted live HLS broadcaster",
+    "longDescription": "StreamPeer Broadcaster is a privacy-first, zero-knowledge desktop broadcaster that packages live RTMP, screen capture, or yt-dlp streams into AES-128 encrypted RAM-disk HLS segments distributed over WebRTC P2P.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0",
+          "ffmpeg",
+          "yt-dlp"
+        ],
+        "recommends": [
+          "openvpn",
+          "wireguard-tools"
+        ],
+        "section": "video",
+        "priority": "optional",
+        "desktopTemplate": "linux/streampeer.desktop.hbs"
+      },
+      "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3",
+          "ffmpeg",
+          "yt-dlp"
+        ],
+        "recommends": [
+          "openvpn",
+          "wireguard-tools"
+        ],
+        "desktopTemplate": "linux/streampeer.desktop.hbs"
+      }
+    }
   }
 }

@@ -121,14 +121,122 @@ fn clean_dir_contents(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn target_triple_suffixes() -> &'static [&'static str] {
+    match (std::env::consts::ARCH, std::env::consts::OS) {
+        ("x86_64", "linux") => &["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"],
+        ("aarch64", "linux") => &["aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl"],
+        ("x86_64", "macos") => &["x86_64-apple-darwin"],
+        ("aarch64", "macos") => &["aarch64-apple-darwin"],
+        ("x86_64", "windows") => &["x86_64-pc-windows-msvc"],
+        _ => &[],
+    }
+}
+
+fn find_binary_in_dirs(
+    name: &str,
+    exe_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    // 1. Bundled sidecar next to the executable:
+    //    - <exe_dir>/bin/<name>
+    //    - <exe_dir>/<name>-<target-triple>
+    //    - <exe_dir>/<name>
+    if let Some(dir) = exe_dir {
+        let bin_sub = dir.join("bin").join(name);
+        if is_executable_file(&bin_sub) {
+            return Some(bin_sub);
+        }
+        for triple in target_triple_suffixes() {
+            let suffixed = dir.join(format!("{name}-{triple}"));
+            if is_executable_file(&suffixed) {
+                return Some(suffixed);
+            }
+        }
+        let sibling = dir.join(name);
+        if is_executable_file(&sibling) {
+            return Some(sibling);
+        }
+    }
+
+    // 2. User-local ~/.local/bin/<name>
+    if let Some(home) = home_dir {
+        let local_bin = home.join(".local").join("bin").join(name);
+        if is_executable_file(&local_bin) {
+            return Some(local_bin);
+        }
+    }
+
+    // 3. System PATH
+    if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+/// Resolves an external runtime binary (`ffmpeg`, `cloudflared`, `yt-dlp`,
+/// `openvpn`, `wg-quick`) by checking:
+/// 1. Bundled sidecar next to the executable (`exe_dir/bin/<name>`,
+///    `exe_dir/<name>-<triple>`, or `exe_dir/<name>`)
+/// 2. User-local `~/.local/bin/<name>`
+/// 3. System `PATH`
+///
+/// Falls back to `PathBuf::from(name)` when not found so callers still receive
+/// standard OS spawn diagnostics.
+pub fn resolve_binary(name: &str) -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+    let path_env = std::env::var_os("PATH");
+
+    find_binary_in_dirs(
+        name,
+        exe_dir.as_deref(),
+        home_dir.as_deref(),
+        path_env.as_deref(),
+    )
+    .unwrap_or_else(|| PathBuf::from(name))
+}
+
 pub fn binary_exists(name: &str) -> bool {
-    std::process::Command::new("which")
-        .arg(name)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+    let path_env = std::env::var_os("PATH");
+
+    find_binary_in_dirs(
+        name,
+        exe_dir.as_deref(),
+        home_dir.as_deref(),
+        path_env.as_deref(),
+    )
+    .is_some()
 }
 
 /// Starts `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<port>`
@@ -138,7 +246,7 @@ pub async fn start_cloudflared_tunnel(
     proxy_url: Option<&str>,
     log_tx: mpsc::UnboundedSender<LogEvent>,
 ) -> Result<(String, Child), String> {
-    let mut cmd = Command::new("cloudflared");
+    let mut cmd = Command::new(resolve_binary("cloudflared"));
     cmd.args([
         "tunnel",
         "--no-autoupdate",
@@ -431,7 +539,7 @@ pub async fn spawn_ytdlp_pipeline(
             }
             ytdlp_args.push(opts.url.clone());
 
-            let output = Command::new("yt-dlp")
+            let output = Command::new(resolve_binary("yt-dlp"))
                 .args(&ytdlp_args)
                 .output()
                 .await
@@ -474,7 +582,7 @@ pub async fn spawn_ytdlp_pipeline(
                 list_size,
             ));
 
-            let mut ffmpeg_child = Command::new("ffmpeg")
+            let mut ffmpeg_child = Command::new(resolve_binary("ffmpeg"))
                 .args(&ff_args)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
@@ -522,7 +630,7 @@ pub async fn spawn_ytdlp_pipeline(
             append_ytdlp_common_args(&mut aud_args, opts);
             aud_args.extend(["-o".into(), "-".into(), opts.url.clone()]);
 
-            let mut vid_child = Command::new("yt-dlp")
+            let mut vid_child = Command::new(resolve_binary("yt-dlp"))
                 .args(&vid_args)
                 .current_dir(hls_dir)
                 .stdout(Stdio::piped())
@@ -536,7 +644,7 @@ pub async fn spawn_ytdlp_pipeline(
                 .ok_or_else(|| "yt-dlp video stdout unavailable".to_string())?;
             spawn_ytdlp_stderr_logger(&mut vid_child, "yt-dlp", log_tx.clone());
 
-            let mut aud_child = Command::new("yt-dlp")
+            let mut aud_child = Command::new(resolve_binary("yt-dlp"))
                 .args(&aud_args)
                 .current_dir(hls_dir)
                 .stdout(Stdio::piped())
@@ -586,7 +694,7 @@ pub async fn spawn_ytdlp_pipeline(
                 list_size,
             ));
 
-            let mut ffmpeg_child = Command::new("ffmpeg")
+            let mut ffmpeg_child = Command::new(resolve_binary("ffmpeg"))
                 .args(&ff_args)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
@@ -615,7 +723,7 @@ pub async fn spawn_ytdlp_pipeline(
                 ),
             ));
 
-            let mut ytdlp_child = Command::new("yt-dlp")
+            let mut ytdlp_child = Command::new(resolve_binary("yt-dlp"))
                 .args(&ytdlp_args)
                 .current_dir(hls_dir)
                 .stdout(Stdio::piped())
@@ -646,7 +754,7 @@ pub async fn spawn_ytdlp_pipeline(
                 list_size,
             ));
 
-            let mut ffmpeg_child = Command::new("ffmpeg")
+            let mut ffmpeg_child = Command::new(resolve_binary("ffmpeg"))
                 .args(&ff_args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -742,7 +850,7 @@ pub fn spawn_rtmp_ffmpeg(
         list_size,
     ));
 
-    let mut child = Command::new("ffmpeg")
+    let mut child = Command::new(resolve_binary("ffmpeg"))
         .args(&args)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -810,7 +918,7 @@ pub fn spawn_screencast_ffmpeg(
         list_size,
     ));
 
-    let mut child = Command::new("ffmpeg")
+    let mut child = Command::new(resolve_binary("ffmpeg"))
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -888,5 +996,71 @@ mod tests {
 
         cleanup_hls_dir(&dir);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_binary_prefers_bundled_then_local_then_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "streampeer-bin-resolve-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let exe_dir = root.join("app");
+        let bundled_bin = exe_dir.join("bin").join("ffmpeg");
+        let home_dir = root.join("home");
+        let local_bin = home_dir.join(".local").join("bin").join("ffmpeg");
+        let sys_dir = root.join("sysbin");
+        let sys_bin = sys_dir.join("ffmpeg");
+
+        for p in [&bundled_bin, &local_bin, &sys_bin] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        // 1. Bundled exe_dir/bin/<name> wins over ~/.local/bin and PATH
+        let found = find_binary_in_dirs(
+            "ffmpeg",
+            Some(&exe_dir),
+            Some(&home_dir),
+            Some(sys_dir.as_os_str()),
+        );
+        assert_eq!(found, Some(bundled_bin.clone()));
+
+        // 2. Removing bundled falls back to ~/.local/bin/<name>
+        std::fs::remove_file(&bundled_bin).unwrap();
+        let found = find_binary_in_dirs(
+            "ffmpeg",
+            Some(&exe_dir),
+            Some(&home_dir),
+            Some(sys_dir.as_os_str()),
+        );
+        assert_eq!(found, Some(local_bin.clone()));
+
+        // 3. Removing ~/.local/bin falls back to PATH
+        std::fs::remove_file(&local_bin).unwrap();
+        let found = find_binary_in_dirs(
+            "ffmpeg",
+            Some(&exe_dir),
+            Some(&home_dir),
+            Some(sys_dir.as_os_str()),
+        );
+        assert_eq!(found, Some(sys_bin.clone()));
+
+        // 4. Non-executable file is ignored
+        std::fs::set_permissions(&sys_bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let found = find_binary_in_dirs(
+            "ffmpeg",
+            Some(&exe_dir),
+            Some(&home_dir),
+            Some(sys_dir.as_os_str()),
+        );
+        assert_eq!(found, None);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

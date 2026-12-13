@@ -15,7 +15,7 @@ use tokio::{
 };
 use zeroize::Zeroize;
 
-use crate::pipeline::{binary_exists, LogEvent};
+use crate::pipeline::{binary_exists, resolve_binary, LogEvent};
 
 const VPN_SHM_DIR: &str = "/dev/shm/streampeer-desktop-vpn";
 
@@ -497,13 +497,16 @@ impl ActiveVpn {
             let _ = child.wait().await;
         }
         if let Some(wg_path) = self.wg_conf_path.take() {
-            let runner = if binary_exists("pkexec") { "pkexec" } else { "wg-quick" };
-            let mut cmd = Command::new(runner);
-            if runner == "pkexec" {
-                cmd.args(["wg-quick", "down", &wg_path.display().to_string()]);
+            let wg_bin = resolve_binary("wg-quick");
+            let mut cmd = if binary_exists("pkexec") {
+                let mut c = Command::new(resolve_binary("pkexec"));
+                c.arg(&wg_bin).args(["down", &wg_path.display().to_string()]);
+                c
             } else {
-                cmd.args(["down", &wg_path.display().to_string()]);
-            }
+                let mut c = Command::new(&wg_bin);
+                c.args(["down", &wg_path.display().to_string()]);
+                c
+            };
             let _ = cmd.output().await;
         }
         wipe_vpn_shm_dir();
@@ -630,12 +633,14 @@ pub async fn connect_vpn(
                 ),
             ));
 
+            let wg_bin = resolve_binary("wg-quick");
             let mut cmd = if binary_exists("pkexec") {
-                let mut c = Command::new("pkexec");
-                c.args(["wg-quick", "up", &conf_path.display().to_string()]);
+                let mut c = Command::new(resolve_binary("pkexec"));
+                c.arg(&wg_bin)
+                    .args(["up", &conf_path.display().to_string()]);
                 c
             } else {
-                let mut c = Command::new("wg-quick");
+                let mut c = Command::new(&wg_bin);
                 c.args(["up", &conf_path.display().to_string()]);
                 c
             };
@@ -739,12 +744,13 @@ pub async fn connect_vpn(
                 format!("[VPN] Starting OpenVPN tunnel -> {remote}…"),
             ));
 
+            let ovpn_bin = resolve_binary("openvpn");
             let mut cmd = if binary_exists("pkexec") {
-                let mut c = Command::new("pkexec");
-                c.arg("openvpn").args(&args);
+                let mut c = Command::new(resolve_binary("pkexec"));
+                c.arg(&ovpn_bin).args(&args);
                 c
             } else {
-                let mut c = Command::new("openvpn");
+                let mut c = Command::new(&ovpn_bin);
                 c.args(&args);
                 c
             };
