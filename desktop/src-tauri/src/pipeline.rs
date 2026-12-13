@@ -470,6 +470,7 @@ pub async fn spawn_ytdlp_pipeline(
 
             let mut vid_child = Command::new("yt-dlp")
                 .args(&vid_args)
+                .current_dir(hls_dir)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true)
@@ -483,6 +484,7 @@ pub async fn spawn_ytdlp_pipeline(
 
             let mut aud_child = Command::new("yt-dlp")
                 .args(&aud_args)
+                .current_dir(hls_dir)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true)
@@ -559,6 +561,7 @@ pub async fn spawn_ytdlp_pipeline(
 
             let mut ytdlp_child = Command::new("yt-dlp")
                 .args(&ytdlp_args)
+                .current_dir(hls_dir)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true)

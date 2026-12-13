@@ -1,0 +1,750 @@
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+use bytes::Bytes;
+use ed25519_dalek::SigningKey;
+use futures_util::{SinkExt, StreamExt};
+use rand::{rngs::OsRng, RngCore};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::{
+    sync::{mpsc, oneshot, Mutex, RwLock},
+    task::JoinHandle,
+};
+use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
+use webrtc::{
+    api::APIBuilder,
+    data_channel::{data_channel_message::DataChannelMessage, RTCDataChannel},
+    ice_transport::ice_server::RTCIceServer,
+    peer_connection::{
+        configuration::RTCConfiguration, peer_connection_state::RTCPeerConnectionState,
+        sdp::session_description::RTCSessionDescription, RTCPeerConnection,
+    },
+};
+
+use crate::{crypto::sign_manifest, origin::OriginMetrics, pipeline::LogEvent};
+
+const TRACKERS: &[&str] = &[
+    "wss://tracker.webtorrent.dev",
+    "wss://tracker.openwebtorrent.com",
+    "wss://tracker.novage.com.ua",
+];
+
+const STUN_SERVERS: &[&str] = &[
+    "stun:stun.cloudflare.com:3478",
+    "stun:stun.l.google.com:19302",
+    "stun:global.stun.twilio.com:3478",
+    "stun:stun.nextcloud.com:443",
+];
+
+const CHUNK_SIZE: usize = 16_384;
+const MAX_BUFFERED_AMOUNT: usize = 262_144;
+const OFFER_BATCH_SIZE: usize = 4;
+const ICE_GATHER_TIMEOUT: Duration = Duration::from_millis(2500);
+const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Serialize)]
+struct ManifestSnapshot {
+    seq: u64,
+    text: String,
+    sig: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "t")]
+enum IncomingControl {
+    #[serde(rename = "get")]
+    Get {
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        file: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+struct PendingOffer {
+    pc: Arc<RTCPeerConnection>,
+    dc: Arc<RTCDataChannel>,
+}
+
+struct SeederShared {
+    peer_id: String,
+    info_hash: String,
+    hls_dir: PathBuf,
+    signing_key: Arc<SigningKey>,
+    metrics: Arc<OriginMetrics>,
+    log_tx: mpsc::UnboundedSender<LogEvent>,
+    latest_manifest: RwLock<Option<ManifestSnapshot>>,
+    open_channels: Mutex<HashMap<String, Arc<RTCDataChannel>>>,
+    peer_connections: Mutex<HashMap<String, Arc<RTCPeerConnection>>>,
+    pending_offers: Mutex<HashMap<String, PendingOffer>>,
+    connected_count: AtomicUsize,
+}
+
+pub struct RunningP2PSeeder {
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    tasks: Vec<JoinHandle<()>>,
+    shared: Arc<SeederShared>,
+}
+
+impl RunningP2PSeeder {
+    pub fn connected_peers(&self) -> usize {
+        self.shared.connected_count.load(Ordering::Relaxed)
+    }
+
+    pub async fn stop(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        for t in self.tasks.drain(..) {
+            t.abort();
+        }
+        let pcs: Vec<Arc<RTCPeerConnection>> = {
+            let mut map = self.shared.peer_connections.lock().await;
+            map.drain().map(|(_, v)| v).collect()
+        };
+        for pc in pcs {
+            let _ = pc.close().await;
+        }
+        let offers: Vec<PendingOffer> = {
+            let mut map = self.shared.pending_offers.lock().await;
+            map.drain().map(|(_, v)| v).collect()
+        };
+        for o in offers {
+            let _ = o.pc.close().await;
+        }
+        self.shared.open_channels.lock().await.clear();
+        self.shared.connected_count.store(0, Ordering::Relaxed);
+    }
+}
+
+fn swarm_id_to_info_hash(swarm_id_hex: &str) -> String {
+    let bytes = hex::decode(swarm_id_hex.trim()).unwrap_or_default();
+    let mut out = String::with_capacity(20);
+    for i in 0..20 {
+        let b = bytes.get(i).copied().unwrap_or(0);
+        out.push(b as char);
+    }
+    out
+}
+
+fn generate_seeder_peer_id() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut rng = OsRng;
+    let mut out = String::from("-SP0S01-");
+    let mut buf = [0u8; 12];
+    rng.fill_bytes(&mut buf);
+    for b in buf {
+        out.push(ALPHABET[(b as usize) % ALPHABET.len()] as char);
+    }
+    out
+}
+
+fn random_offer_id() -> String {
+    let mut buf = [0u8; 10];
+    OsRng.fill_bytes(&mut buf);
+    hex::encode(buf)
+}
+
+fn parse_media_sequence(manifest: &str) -> u64 {
+    for line in manifest.lines() {
+        if let Some(rest) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            if let Ok(n) = rest.trim().parse::<u64>() {
+                return n;
+            }
+        }
+    }
+    0
+}
+
+fn rtc_config() -> RTCConfiguration {
+    RTCConfiguration {
+        ice_servers: vec![RTCIceServer {
+            urls: STUN_SERVERS.iter().map(|s| (*s).to_string()).collect(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+pub fn start_p2p_seeder(
+    swarm_id: String,
+    hls_dir: PathBuf,
+    signing_key: SigningKey,
+    metrics: Arc<OriginMetrics>,
+    log_tx: mpsc::UnboundedSender<LogEvent>,
+) -> RunningP2PSeeder {
+    let peer_id = generate_seeder_peer_id();
+    let info_hash = swarm_id_to_info_hash(&swarm_id);
+
+    let _ = log_tx.send(LogEvent::now(
+        "host",
+        "info",
+        format!(
+            "[P2P Peer #0] Starting native Rust WebRTC seeder (peer {})…",
+            &peer_id[peer_id.len().saturating_sub(6)..]
+        ),
+    ));
+
+    let shared = Arc::new(SeederShared {
+        peer_id,
+        info_hash,
+        hls_dir,
+        signing_key: Arc::new(signing_key),
+        metrics,
+        log_tx,
+        latest_manifest: RwLock::new(None),
+        open_channels: Mutex::new(HashMap::new()),
+        peer_connections: Mutex::new(HashMap::new()),
+        pending_offers: Mutex::new(HashMap::new()),
+        connected_count: AtomicUsize::new(0),
+    });
+
+    let (shutdown_tx, _) = oneshot::channel::<()>();
+    let mut tasks = Vec::new();
+
+    // Task 1: Watch /dev/shm/.../stream.m3u8, sign with Ed25519, and push to all WebRTC peers
+    let shared_manifest = Arc::clone(&shared);
+    tasks.push(tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(1500));
+        let mut last_seq: Option<u64> = None;
+        let mut last_text = String::new();
+        loop {
+            interval.tick().await;
+            let manifest_path = shared_manifest.hls_dir.join("stream.m3u8");
+            let Ok(bytes) = tokio::fs::read(&manifest_path).await else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(bytes.clone()) else {
+                continue;
+            };
+            let seq = parse_media_sequence(&text);
+            if last_seq == Some(seq) && text == last_text {
+                continue;
+            }
+            let sig = sign_manifest(&shared_manifest.signing_key, &bytes);
+            let snap = ManifestSnapshot {
+                seq,
+                text: text.clone(),
+                sig,
+            };
+            *shared_manifest.latest_manifest.write().await = Some(snap.clone());
+            last_seq = Some(seq);
+            last_text = text;
+
+            let msg = json!({
+                "t": "manifest",
+                "seq": snap.seq,
+                "text": snap.text,
+                "sig": snap.sig,
+            })
+            .to_string();
+
+            let channels: Vec<Arc<RTCDataChannel>> = shared_manifest
+                .open_channels
+                .lock()
+                .await
+                .values()
+                .cloned()
+                .collect();
+            for dc in channels {
+                let _ = dc.send_text(msg.clone()).await;
+            }
+        }
+    }));
+
+    // Tasks 2..N: Connect to each WebTorrent WebSocket tracker
+    for &tracker_url in TRACKERS {
+        let shared_t = Arc::clone(&shared);
+        tasks.push(tokio::spawn(async move {
+            tracker_loop(tracker_url, shared_t).await;
+        }));
+    }
+
+    RunningP2PSeeder {
+        shutdown_tx: Some(shutdown_tx),
+        tasks,
+        shared,
+    }
+}
+
+async fn tracker_loop(tracker_url: &'static str, shared: Arc<SeederShared>) {
+    loop {
+        match connect_async(tracker_url).await {
+            Ok((ws_stream, _)) => {
+                let _ = shared.log_tx.send(LogEvent::now(
+                    "host",
+                    "info",
+                    format!("[P2P Peer #0] Connected to tracker {tracker_url}"),
+                ));
+                let (ws_write, mut ws_read) = ws_stream.split();
+                let ws_write = Arc::new(Mutex::new(ws_write));
+
+                // Initial announce with WebRTC offers
+                if let Err(e) = send_announce(tracker_url, &ws_write, &shared).await {
+                    let _ = shared.log_tx.send(LogEvent::now(
+                        "host",
+                        "warn",
+                        format!("[P2P Peer #0] Announce failed on {tracker_url}: {e}"),
+                    ));
+                }
+
+                let mut announce_tick = tokio::time::interval(ANNOUNCE_INTERVAL);
+                announce_tick.tick().await; // skip immediate tick
+
+                loop {
+                    tokio::select! {
+                        _ = announce_tick.tick() => {
+                            if send_announce(tracker_url, &ws_write, &shared).await.is_err() {
+                                break;
+                            }
+                        }
+                        msg = ws_read.next() => {
+                            match msg {
+                                Some(Ok(WsMessage::Text(txt))) => {
+                                    let ws_w = Arc::clone(&ws_write);
+                                    let sh = Arc::clone(&shared);
+                                    tokio::spawn(async move {
+                                        handle_tracker_message(&txt, ws_w, sh).await;
+                                    });
+                                }
+                                Some(Ok(WsMessage::Ping(p))) => {
+                                    let _ = ws_write.lock().await.send(WsMessage::Pong(p)).await;
+                                }
+                                Some(Ok(WsMessage::Close(_))) | None => break,
+                                Some(Err(_)) => break,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = shared.log_tx.send(LogEvent::now(
+                    "host",
+                    "warn",
+                    format!("[P2P Peer #0] Tracker {tracker_url} error: {e}"),
+                ));
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+async fn create_peer_connection() -> Result<Arc<RTCPeerConnection>, String> {
+    let api = APIBuilder::new().build();
+    let pc = api
+        .new_peer_connection(rtc_config())
+        .await
+        .map_err(|e| format!("new_peer_connection: {e}"))?;
+    Ok(Arc::new(pc))
+}
+
+async fn wait_ice_gather(pc: &Arc<RTCPeerConnection>) {
+    let mut gather_complete = pc.gathering_complete_promise().await;
+    let _ = tokio::time::timeout(ICE_GATHER_TIMEOUT, gather_complete.recv()).await;
+}
+
+async fn send_announce<S>(
+    tracker_url: &str,
+    ws_write: &Arc<Mutex<S>>,
+    shared: &Arc<SeederShared>,
+) -> Result<(), String>
+where
+    S: futures_util::Sink<WsMessage> + Unpin,
+    S::Error: std::fmt::Display,
+{
+    let mut offers_json = Vec::new();
+    let count = if shared.connected_count.load(Ordering::Relaxed) < 8 {
+        OFFER_BATCH_SIZE
+    } else {
+        1
+    };
+
+    for _ in 0..count {
+        let Ok(pc) = create_peer_connection().await else {
+            continue;
+        };
+        let Ok(dc) = pc.create_data_channel("streampeer-p2p-v1", None).await else {
+            let _ = pc.close().await;
+            continue;
+        };
+        let Ok(offer) = pc.create_offer(None).await else {
+            let _ = pc.close().await;
+            continue;
+        };
+        if pc.set_local_description(offer).await.is_err() {
+            let _ = pc.close().await;
+            continue;
+        }
+        wait_ice_gather(&pc).await;
+
+        let Some(local_desc) = pc.local_description().await else {
+            let _ = pc.close().await;
+            continue;
+        };
+
+        let offer_id = random_offer_id();
+        shared
+            .pending_offers
+            .lock()
+            .await
+            .insert(offer_id.clone(), PendingOffer { pc, dc });
+
+        offers_json.push(json!({
+            "offer_id": offer_id,
+            "offer": {
+                "type": "offer",
+                "sdp": local_desc.sdp,
+            }
+        }));
+    }
+
+    let payload = json!({
+        "action": "announce",
+        "info_hash": shared.info_hash,
+        "peer_id": shared.peer_id,
+        "numwant": 10,
+        "uploaded": shared.metrics.bytes_sent_total.load(Ordering::Relaxed),
+        "downloaded": 0,
+        "offers": offers_json,
+    })
+    .to_string();
+
+    ws_write
+        .lock()
+        .await
+        .send(WsMessage::Text(payload))
+        .await
+        .map_err(|e| format!("ws send: {e}"))?;
+
+    let _ = shared.log_tx.send(LogEvent::now(
+        "host",
+        "info",
+        format!(
+            "[P2P Peer #0] Announced {} WebRTC offer(s) to {tracker_url}",
+            offers_json.len()
+        ),
+    ));
+
+    Ok(())
+}
+
+async fn handle_tracker_message<S>(
+    raw: &str,
+    ws_write: Arc<Mutex<S>>,
+    shared: Arc<SeederShared>,
+) where
+    S: futures_util::Sink<WsMessage> + Unpin,
+    S::Error: std::fmt::Display,
+{
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return;
+    };
+    if let Some(reason) = val.get("failure reason").and_then(Value::as_str) {
+        let _ = shared.log_tx.send(LogEvent::now(
+            "host",
+            "warn",
+            format!("[P2P Peer #0] Tracker rejected announce: {reason}"),
+        ));
+        return;
+    }
+
+    if let Some(ih) = val.get("info_hash").and_then(Value::as_str) {
+        if ih != shared.info_hash {
+            return;
+        }
+    }
+
+    let Some(remote_peer_id) = val.get("peer_id").and_then(Value::as_str) else {
+        return;
+    };
+    if remote_peer_id == shared.peer_id {
+        return;
+    }
+
+    // Incoming WebRTC offer from a viewer
+    if let (Some(offer_obj), Some(offer_id)) = (
+        val.get("offer"),
+        val.get("offer_id").and_then(Value::as_str),
+    ) {
+        if shared.peer_connections.lock().await.contains_key(remote_peer_id) {
+            return;
+        }
+        let Some(sdp) = offer_obj.get("sdp").and_then(Value::as_str) else {
+            return;
+        };
+        let Ok(remote_desc) = RTCSessionDescription::offer(sdp.to_string()) else {
+            return;
+        };
+        let Ok(pc) = create_peer_connection().await else {
+            return;
+        };
+
+        let remote_id = remote_peer_id.to_string();
+        shared
+            .peer_connections
+            .lock()
+            .await
+            .insert(remote_id.clone(), Arc::clone(&pc));
+
+        wire_peer_lifecycle(Arc::clone(&pc), remote_id.clone(), Arc::clone(&shared));
+
+        let sh_dc = Arc::clone(&shared);
+        let rid_dc = remote_id.clone();
+        pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
+            let sh = Arc::clone(&sh_dc);
+            let rid = rid_dc.clone();
+            Box::pin(async move {
+                attach_data_channel(dc, rid, sh);
+            })
+        }));
+
+        if pc.set_remote_description(remote_desc).await.is_err() {
+            cleanup_peer(&remote_id, &shared).await;
+            return;
+        }
+        let Ok(answer) = pc.create_answer(None).await else {
+            cleanup_peer(&remote_id, &shared).await;
+            return;
+        };
+        if pc.set_local_description(answer).await.is_err() {
+            cleanup_peer(&remote_id, &shared).await;
+            return;
+        }
+        wait_ice_gather(&pc).await;
+
+        let Some(local_desc) = pc.local_description().await else {
+            cleanup_peer(&remote_id, &shared).await;
+            return;
+        };
+
+        let reply = json!({
+            "action": "announce",
+            "info_hash": shared.info_hash,
+            "peer_id": shared.peer_id,
+            "to_peer_id": remote_id,
+            "offer_id": offer_id,
+            "answer": {
+                "type": "answer",
+                "sdp": local_desc.sdp,
+            }
+        })
+        .to_string();
+
+        let _ = ws_write.lock().await.send(WsMessage::Text(reply)).await;
+        return;
+    }
+
+    // Incoming WebRTC answer to one of our offers
+    if let (Some(answer_obj), Some(offer_id)) = (
+        val.get("answer"),
+        val.get("offer_id").and_then(Value::as_str),
+    ) {
+        let Some(pending) = shared.pending_offers.lock().await.remove(offer_id) else {
+            return;
+        };
+        if shared.peer_connections.lock().await.contains_key(remote_peer_id) {
+            let _ = pending.pc.close().await;
+            return;
+        }
+        let Some(sdp) = answer_obj.get("sdp").and_then(Value::as_str) else {
+            let _ = pending.pc.close().await;
+            return;
+        };
+        let Ok(remote_desc) = RTCSessionDescription::answer(sdp.to_string()) else {
+            let _ = pending.pc.close().await;
+            return;
+        };
+
+        let remote_id = remote_peer_id.to_string();
+        shared
+            .peer_connections
+            .lock()
+            .await
+            .insert(remote_id.clone(), Arc::clone(&pending.pc));
+
+        wire_peer_lifecycle(Arc::clone(&pending.pc), remote_id.clone(), Arc::clone(&shared));
+        attach_data_channel(pending.dc, remote_id.clone(), Arc::clone(&shared));
+
+        if pending.pc.set_remote_description(remote_desc).await.is_err() {
+            cleanup_peer(&remote_id, &shared).await;
+        }
+    }
+}
+
+fn wire_peer_lifecycle(
+    pc: Arc<RTCPeerConnection>,
+    remote_id: String,
+    shared: Arc<SeederShared>,
+) {
+    pc.on_peer_connection_state_change(Box::new(move |state: RTCPeerConnectionState| {
+        let rid = remote_id.clone();
+        let sh = Arc::clone(&shared);
+        Box::pin(async move {
+            if matches!(
+                state,
+                RTCPeerConnectionState::Failed
+                    | RTCPeerConnectionState::Closed
+                    | RTCPeerConnectionState::Disconnected
+            ) {
+                cleanup_peer(&rid, &sh).await;
+            }
+        })
+    }));
+}
+
+async fn cleanup_peer(remote_id: &str, shared: &Arc<SeederShared>) {
+    let removed_dc = shared.open_channels.lock().await.remove(remote_id).is_some();
+    if removed_dc {
+        let count = shared.open_channels.lock().await.len();
+        shared.connected_count.store(count, Ordering::Relaxed);
+        let short = &remote_id[remote_id.len().saturating_sub(6)..];
+        let _ = shared.log_tx.send(LogEvent::now(
+            "host",
+            "info",
+            format!("[P2P Peer #0] Viewer {short} disconnected ({count} active)"),
+        ));
+    }
+    if let Some(pc) = shared.peer_connections.lock().await.remove(remote_id) {
+        let _ = pc.close().await;
+    }
+}
+
+fn attach_data_channel(dc: Arc<RTCDataChannel>, remote_id: String, shared: Arc<SeederShared>) {
+    let dc_open = Arc::clone(&dc);
+    let rid_open = remote_id.clone();
+    let sh_open = Arc::clone(&shared);
+    dc.on_open(Box::new(move || {
+        let dc = Arc::clone(&dc_open);
+        let rid = rid_open.clone();
+        let sh = Arc::clone(&sh_open);
+        Box::pin(async move {
+            let count = {
+                let mut map = sh.open_channels.lock().await;
+                map.insert(rid.clone(), Arc::clone(&dc));
+                map.len()
+            };
+            sh.connected_count.store(count, Ordering::Relaxed);
+            let short = &rid[rid.len().saturating_sub(6)..];
+            let _ = sh.log_tx.send(LogEvent::now(
+                "host",
+                "info",
+                format!("[P2P Peer #0] Viewer {short} connected over WebRTC ({count} active)"),
+            ));
+
+            let hello = json!({ "t": "hello", "role": "seeder", "have": [] }).to_string();
+            let _ = dc.send_text(hello).await;
+
+            if let Some(snap) = sh.latest_manifest.read().await.clone() {
+                let msg = json!({
+                    "t": "manifest",
+                    "seq": snap.seq,
+                    "text": snap.text,
+                    "sig": snap.sig,
+                })
+                .to_string();
+                let _ = dc.send_text(msg).await;
+            }
+        })
+    }));
+
+    let dc_msg = Arc::clone(&dc);
+    let sh_msg = Arc::clone(&shared);
+    dc.on_message(Box::new(move |msg: DataChannelMessage| {
+        let dc = Arc::clone(&dc_msg);
+        let sh = Arc::clone(&sh_msg);
+        Box::pin(async move {
+            if !msg.is_string {
+                return;
+            }
+            let Ok(text) = std::str::from_utf8(&msg.data) else {
+                return;
+            };
+            let Ok(IncomingControl::Get { req_id, file }) =
+                serde_json::from_str::<IncomingControl>(text)
+            else {
+                return;
+            };
+
+            tokio::spawn(async move {
+                serve_file_over_dc(dc, sh, req_id, file).await;
+            });
+        })
+    }));
+
+    let rid_close = remote_id;
+    let sh_close = shared;
+    dc.on_close(Box::new(move || {
+        let rid = rid_close.clone();
+        let sh = Arc::clone(&sh_close);
+        Box::pin(async move {
+            cleanup_peer(&rid, &sh).await;
+        })
+    }));
+}
+
+async fn serve_file_over_dc(
+    dc: Arc<RTCDataChannel>,
+    shared: Arc<SeederShared>,
+    req_id: u32,
+    file: String,
+) {
+    if file.starts_with('.') || file.contains('/') || file.contains('\\') {
+        let err = json!({ "t": "err", "reqId": req_id, "msg": "Invalid filename" }).to_string();
+        let _ = dc.send_text(err).await;
+        return;
+    }
+
+    let full_path = shared.hls_dir.join(&file);
+    let Ok(data) = tokio::fs::read(&full_path).await else {
+        let err = json!({ "t": "err", "reqId": req_id, "msg": format!("Not found: {file}") })
+            .to_string();
+        let _ = dc.send_text(err).await;
+        return;
+    };
+
+    shared.metrics.total_requests.fetch_add(1, Ordering::Relaxed);
+    shared
+        .metrics
+        .segment_requests
+        .fetch_add(1, Ordering::Relaxed);
+
+    let start = json!({
+        "t": "start",
+        "reqId": req_id,
+        "file": file,
+        "size": data.len(),
+    })
+    .to_string();
+    if dc.send_text(start).await.is_err() {
+        return;
+    }
+
+    for chunk in data.chunks(CHUNK_SIZE) {
+        while dc.buffered_amount().await > MAX_BUFFERED_AMOUNT {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut frame = Vec::with_capacity(4 + chunk.len());
+        frame.extend_from_slice(&req_id.to_le_bytes());
+        frame.extend_from_slice(chunk);
+        if dc.send(&Bytes::from(frame)).await.is_err() {
+            return;
+        }
+        shared
+            .metrics
+            .bytes_sent_total
+            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+    }
+
+    let end = json!({ "t": "end", "reqId": req_id }).to_string();
+    let _ = dc.send_text(end).await;
+}

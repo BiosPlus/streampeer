@@ -1,5 +1,6 @@
 pub mod crypto;
 pub mod origin;
+pub mod p2p_seeder;
 pub mod pipeline;
 
 use std::{path::PathBuf, sync::Arc};
@@ -15,6 +16,7 @@ use tokio::{
 use crate::{
     crypto::{encrypt_invite_v2, generate_manifest_signer, generate_salt},
     origin::{start_origin_server, BroadcasterStats, OriginMetrics, RunningOrigin},
+    p2p_seeder::{start_p2p_seeder, RunningP2PSeeder},
     pipeline::{
         binary_exists, cleanup_hls_dir, default_ram_disk_dir, prepare_hls_dir, spawn_rtmp_ffmpeg,
         spawn_screencast_ffmpeg, spawn_ytdlp_pipeline, start_cloudflared_tunnel, LogEvent,
@@ -135,6 +137,7 @@ struct ActiveSession {
     info: SessionInfo,
     hls_dir: PathBuf,
     origin: Option<RunningOrigin>,
+    p2p_seeder: Option<Arc<RunningP2PSeeder>>,
     metrics: Arc<OriginMetrics>,
     tunnel_child: Option<ManagedChild>,
     ytdlp_children: Vec<ManagedChild>,
@@ -146,6 +149,11 @@ struct ActiveSession {
 impl ActiveSession {
     async fn stop(mut self) {
         self.stats_task.abort();
+        if let Some(seeder) = self.p2p_seeder.take() {
+            if let Ok(owned) = Arc::try_unwrap(seeder) {
+                owned.stop().await;
+            }
+        }
         for yt in self.ytdlp_children.drain(..) {
             yt.stop().await;
         }
@@ -275,6 +283,7 @@ async fn start_broadcast(
 
     let keyinfo_path = prepare_hls_dir(&hls_dir, &keys.hls_media_key)?;
 
+    let signing_key_for_p2p = signing_key.clone();
     let origin = start_origin_server(
         config.http_port,
         hls_dir.clone(),
@@ -285,6 +294,18 @@ async fn start_broadcast(
     .await?;
 
     let metrics = Arc::clone(&origin.metrics);
+
+    let p2p_seeder = if config.egress_mode == "p2p" {
+        Some(Arc::new(start_p2p_seeder(
+            keys.swarm_id.clone(),
+            hls_dir.clone(),
+            signing_key_for_p2p,
+            Arc::clone(&metrics),
+            log_tx.clone(),
+        )))
+    } else {
+        None
+    };
 
     // Build RTMP ingest URL with optional username/password credentials
     let rtmp_auth = match (
@@ -423,11 +444,15 @@ async fn start_broadcast(
     let app_for_stats = app.clone();
     let metrics_for_stats = Arc::clone(&metrics);
     let hls_dir_for_stats = hls_dir.clone();
+    let seeder_for_stats = p2p_seeder.clone();
     let stats_task = tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             interval.tick().await;
-            let snap = metrics_for_stats.sample_snapshot(&hls_dir_for_stats, true);
+            let mut snap = metrics_for_stats.sample_snapshot(&hls_dir_for_stats, true);
+            if let Some(ref seeder) = seeder_for_stats {
+                snap.active_peers += seeder.connected_peers();
+            }
             let _ = app_for_stats.emit("streampeer://stats", snap);
         }
     });
@@ -438,6 +463,7 @@ async fn start_broadcast(
         info: info.clone(),
         hls_dir,
         origin: Some(origin),
+        p2p_seeder,
         metrics,
         tunnel_child,
         ytdlp_children,
@@ -466,7 +492,11 @@ async fn stop_broadcast(app: AppHandle, state: State<'_, AppState>) -> Result<()
 async fn get_stats(state: State<'_, AppState>) -> Result<BroadcasterStats, String> {
     let guard = state.session.lock().await;
     if let Some(sess) = guard.as_ref() {
-        Ok(sess.metrics.sample_snapshot(&sess.hls_dir, true))
+        let mut snap = sess.metrics.sample_snapshot(&sess.hls_dir, true);
+        if let Some(ref seeder) = sess.p2p_seeder {
+            snap.active_peers += seeder.connected_peers();
+        }
+        Ok(snap)
     } else {
         Ok(BroadcasterStats::default())
     }

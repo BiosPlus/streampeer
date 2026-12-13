@@ -31,3 +31,6 @@ hex = "0.4"
 thiserror = "2"
 regex = "1"
 chrono = "0.4"
+bytes = "1"
+webrtc = "0.12"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
