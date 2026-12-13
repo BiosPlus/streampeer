@@ -19,6 +19,7 @@ Broadcasters ingest RTMP from OBS into a local Go service (`streampeer-host`) th
 - [Static Viewer Frontend](web/)
 - [Go Broadcaster & Container Stack](host/README.md)
 - [Phase 2 Desktop App Roadmap](desktop/README.md)
+- [Legal & Static-Host Disclaimer](DISCLAIMER.md)
 
 ## Development Commands
 
@@ -39,3 +40,9 @@ cd host
 go vet ./...
 go test -race ./...
 ```
+
+## Legal & Static-Host Disclaimer
+
+`streampeer.pages.dev` (and any static deployment of `web/`) is a **100% static client-side HTML/JS application**—neutral playback and WebRTC client software analogous to open-source BitTorrent clients, VLC, or `hls.js`. The static host and this repository store, index, proxy, or transmit **zero video, zero streams, zero directories, zero trackers, zero user accounts, and zero decryption keys**, and have zero technical visibility into or control over what peers exchange over WebRTC or private broadcaster origins.
+
+Broadcasters and operators are solely responsible for ensuring they hold all necessary rights, licenses, and permissions for any content they transmit and for complying with all applicable laws. Viewers connect at their own discretion and responsibility. See [DISCLAIMER.md](DISCLAIMER.md) for the full legal and technical notice.

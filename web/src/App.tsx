@@ -26,6 +26,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { LegalDisclaimerModal } from "@/components/LegalDisclaimerModal";
 import { SwarmBottomPanel } from "@/components/SwarmBottomPanel";
 import { VideoPlayer } from "@/components/VideoPlayer";
 import {
@@ -64,6 +65,7 @@ export function App() {
   const [showPassphrase, setShowPassphrase] = useState(false);
   const [isDeriving, setIsDeriving] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [disclaimerOpen, setDisclaimerOpen] = useState(false);
 
   const [playerStatus, setPlayerStatus] = useState("Locked");
   const [theaterMode, setTheaterMode] = useState(false);
@@ -423,11 +425,28 @@ export function App() {
         </main>
       )}
 
+      {/* Persistent Static-Host Legal Notice Footer */}
+      <footer className="border-t border-border/60 bg-background/80 px-4 py-3 text-center text-xs text-muted-foreground sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-x-1.5 gap-y-1">
+          <span>
+            Static client-side player · No media, streams, indexes, trackers, accounts, or keys
+            are hosted on this domain ·
+          </span>
+          <button
+            type="button"
+            onClick={() => setDisclaimerOpen(true)}
+            className="font-medium text-foreground/85 underline underline-offset-4 transition-colors hover:text-foreground cursor-pointer"
+          >
+            Legal &amp; Disclaimer
+          </button>
+        </div>
+      </footer>
+
       {/* Passphrase Unlock Dialog (shadcn/ui Dialog) */}
       <Dialog
-        open={viewMode === "unlock"}
+        open={viewMode === "unlock" && !disclaimerOpen}
         onOpenChange={(isOpen) => {
-          if (!isOpen && !isDeriving) {
+          if (!isOpen && !isDeriving && !disclaimerOpen) {
             setViewMode("landing");
           }
         }}
@@ -504,9 +523,23 @@ export function App() {
                 Use Different Invite
               </Button>
             </div>
+
+            <p className="border-t border-border/60 pt-3 text-center text-[11px] text-muted-foreground">
+              Static client-side player · No streams, trackers, or keys hosted here ·{" "}
+              <button
+                type="button"
+                disabled={isDeriving}
+                onClick={() => setDisclaimerOpen(true)}
+                className="font-medium text-foreground/85 underline underline-offset-4 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-50 cursor-pointer"
+              >
+                Legal &amp; Disclaimer
+              </button>
+            </p>
           </form>
         </DialogContent>
       </Dialog>
+
+      <LegalDisclaimerModal open={disclaimerOpen} onOpenChange={setDisclaimerOpen} />
     </div>
   );
 }
