@@ -1,6 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
-  Activity,
   Eye,
   EyeOff,
   Loader2,
@@ -28,7 +27,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { SwarmBottomPanel } from "@/components/SwarmBottomPanel";
-import { SwarmHudOverlay } from "@/components/SwarmHudOverlay";
 import { VideoPlayer } from "@/components/VideoPlayer";
 import {
   DecryptionError,
@@ -68,7 +66,6 @@ export function App() {
   const [unlockError, setUnlockError] = useState<string | null>(null);
 
   const [playerStatus, setPlayerStatus] = useState("Locked");
-  const [hudVisible, setHudVisible] = useState(false);
   const [ramLimitMiB, setRamLimitMiB] = useState<number>(DEFAULT_RAM_LIMIT_MIB);
   const [stats, setStats] = useState<SwarmStatsSnapshot>(() =>
     createInitialStats(DEFAULT_RAM_LIMIT_MIB)
@@ -106,7 +103,6 @@ export function App() {
       activeInviteRef.current = null;
     }
     setNatWarning(null);
-    setHudVisible(false);
     setStats(createInitialStats(ramLimitRef.current));
   }, [stopPlayerOnly]);
 
@@ -244,18 +240,6 @@ export function App() {
     setViewMode("landing");
   };
 
-  const handleLockStream = () => {
-    wipeSession();
-    setPlayerStatus("Locked");
-    if (activeFragment) {
-      setPassphrase("");
-      setUnlockError(null);
-      setViewMode("unlock");
-    } else {
-      setViewMode("landing");
-    }
-  };
-
   const handleApplyRamLimit = (nextMiB: number) => {
     ramLimitRef.current = nextMiB;
     setRamLimitMiB(nextMiB);
@@ -280,32 +264,6 @@ export function App() {
               Zero-Knowledge P2P
             </Badge>
           </div>
-
-          {viewMode === "player" && (
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant={hudVisible ? "secondary" : "outline"}
-                aria-pressed={hudVisible}
-                onClick={() => setHudVisible((v) => !v)}
-                className="gap-1.5"
-              >
-                <Activity className="h-3.5 w-3.5" />
-                Swarm HUD
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="destructive"
-                onClick={handleLockStream}
-                className="gap-1.5"
-              >
-                <Lock className="h-3.5 w-3.5" />
-                Lock / Leave
-              </Button>
-            </div>
-          )}
         </div>
       </header>
 
@@ -420,17 +378,7 @@ export function App() {
       ) : (
         /* Player Stage */
         <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-5 sm:px-6">
-          <VideoPlayer
-            videoRef={videoRef}
-            stats={stats}
-            overlay={
-              hudVisible ? (
-                <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex justify-end">
-                  <SwarmHudOverlay stats={stats} natWarning={natWarning} />
-                </div>
-              ) : null
-            }
-          />
+          <VideoPlayer videoRef={videoRef} stats={stats} />
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-card/60 px-4 py-2 text-xs">
             <p role="status" aria-live="polite" className="text-foreground">

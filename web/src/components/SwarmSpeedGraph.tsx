@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { PieceStatus, SwarmStatsSnapshot } from "@/player/streamPlayer";
@@ -39,13 +39,12 @@ interface SwarmSpeedGraphProps {
   stats: SwarmStatsSnapshot;
 }
 
-const SVG_WIDTH = 800;
+const DEFAULT_SVG_WIDTH = 960;
 const SVG_HEIGHT = 188;
 const PAD_LEFT = 66;
-const PAD_RIGHT = 14;
+const PAD_RIGHT = 12;
 const PAD_TOP = 16;
 const PAD_BOTTOM = 26;
-const PLOT_W = SVG_WIDTH - PAD_LEFT - PAD_RIGHT;
 const PLOT_H = SVG_HEIGHT - PAD_TOP - PAD_BOTTOM;
 
 function formatAxisTime(secondsAgo: number): string {
@@ -61,6 +60,23 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
   const [showUpload, setShowUpload] = useState(true);
   const [showDownload, setShowDownload] = useState(true);
   const [showHorizon, setShowHorizon] = useState(true);
+  const chartContainerRef = useRef<HTMLDivElement | null>(null);
+  const [svgWidth, setSvgWidth] = useState<number>(DEFAULT_SVG_WIDTH);
+
+  useEffect(() => {
+    const el = chartContainerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const updateWidth = () => {
+      const next = Math.max(320, Math.floor(el.clientWidth));
+      setSvgWidth(next);
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const plotW = Math.max(120, svgWidth - PAD_LEFT - PAD_RIGHT);
 
   const periodSec =
     periodMode === "video"
@@ -95,7 +111,7 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
 
     const xForTime = (tsMs: number) => {
       const ratio = (tsMs - windowStartMs) / (periodSec * 1000);
-      return PAD_LEFT + Math.max(0, Math.min(1, ratio)) * PLOT_W;
+      return PAD_LEFT + Math.max(0, Math.min(1, ratio)) * plotW;
     };
 
     const yForBps = (bps: number) => {
@@ -122,9 +138,8 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
         : "";
 
     const clampedHorizonSec = Math.min(periodSec, Math.max(0, stats.pieceHistorySec));
-    const horizonX =
-      PAD_LEFT + PLOT_W * (1 - clampedHorizonSec / periodSec);
-    const horizonWidth = PAD_LEFT + PLOT_W - horizonX;
+    const horizonX = PAD_LEFT + plotW * (1 - clampedHorizonSec / periodSec);
+    const horizonWidth = PAD_LEFT + plotW - horizonX;
 
     return {
       maxBps,
@@ -136,7 +151,7 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
       horizonWidth,
       clampedHorizonSec,
     };
-  }, [stats.speedHistory, stats.pieceHistorySec, periodSec, showDownload, showUpload]);
+  }, [stats.speedHistory, stats.pieceHistorySec, periodSec, showDownload, showUpload, plotW]);
 
   const yTicks = [1, 0.75, 0.5, 0.25, 0];
   const xTickFractions = [0, 0.25, 0.5, 0.75, 1];
@@ -282,12 +297,15 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
           </div>
         </div>
 
-        <svg
-          viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
-          className="h-44 w-full select-none"
-          role="img"
-          aria-label="Live upload speed, download speed, and cached piece history depth chart"
-        >
+        <div ref={chartContainerRef} className="w-full">
+          <svg
+            width="100%"
+            height={SVG_HEIGHT}
+            viewBox={`0 0 ${svgWidth} ${SVG_HEIGHT}`}
+            className="block w-full select-none"
+            role="img"
+            aria-label="Live upload speed, download speed, and cached piece history depth chart"
+          >
           <defs>
             <linearGradient id="sp-dl-grad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#22c55e" stopOpacity="0.28" />
@@ -308,7 +326,7 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
                 <line
                   x1={PAD_LEFT}
                   y1={y}
-                  x2={PAD_LEFT + PLOT_W}
+                  x2={PAD_LEFT + plotW}
                   y2={y}
                   stroke="#27272a"
                   strokeDasharray="3 3"
@@ -330,7 +348,7 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
 
           {/* Vertical dashed gridlines & X-axis time ticks */}
           {xTickFractions.map((frac) => {
-            const x = PAD_LEFT + PLOT_W * frac;
+            const x = PAD_LEFT + plotW * frac;
             const secsAgo = Math.round(periodSec * (1 - frac));
             return (
               <g key={frac}>
@@ -378,7 +396,7 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
                 strokeDasharray="4 3"
               />
               <text
-                x={Math.min(PAD_LEFT + PLOT_W - 4, chartData.horizonX + 4)}
+                x={Math.min(PAD_LEFT + plotW - 4, chartData.horizonX + 4)}
                 y={PAD_TOP + 11}
                 fill="#67e8f9"
                 fontSize="10"
@@ -423,13 +441,14 @@ export function SwarmSpeedGraph({ stats }: SwarmSpeedGraphProps) {
           <rect
             x={PAD_LEFT}
             y={PAD_TOP}
-            width={PLOT_W}
+            width={plotW}
             height={PLOT_H}
             fill="none"
             stroke="#3f3f46"
             strokeWidth="1"
           />
         </svg>
+        </div>
       </div>
     </div>
   );
