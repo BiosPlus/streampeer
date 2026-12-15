@@ -25,6 +25,32 @@ cleanup() {
 
 trap cleanup SIGINT SIGTERM EXIT
 
+# Ensure HOME, XDG_CONFIG_HOME, and zrok state directory are writable even when
+# the root filesystem is mounted read-only (e.g., compose read_only: true).
+ensure_writable_home() {
+  local base_home="${HOME:-/home/streampeer}"
+  if ! mkdir -p "${base_home}/.zrok" 2>/dev/null || [[ ! -w "${base_home}/.zrok" ]]; then
+    base_home="/tmp/streampeer-home"
+    mkdir -p "${base_home}/.zrok"
+  fi
+  export HOME="${base_home}"
+
+  local xdg_config="${XDG_CONFIG_HOME:-${HOME}/.config}"
+  if ! mkdir -p "${xdg_config}" 2>/dev/null || [[ ! -w "${xdg_config}" ]]; then
+    xdg_config="/tmp/streampeer-home/.config"
+    mkdir -p "${xdg_config}"
+  fi
+  export XDG_CONFIG_HOME="${xdg_config}"
+
+  if [[ -n "${ZROK_ROOT:-}" ]]; then
+    if ! mkdir -p "${ZROK_ROOT}" 2>/dev/null || [[ ! -w "${ZROK_ROOT}" ]]; then
+      export ZROK_ROOT="${HOME}/.zrok"
+    fi
+  fi
+}
+
+ensure_writable_home
+
 wait_for_url() {
   local logfile="$1"
   local pattern="$2"
@@ -65,8 +91,10 @@ case "${EGRESS_MODE}" in
     ;;
 
   zrok)
+    zrok_dir="${ZROK_ROOT:-${HOME}/.zrok}"
+    mkdir -p "${zrok_dir}"
     if [[ -n "${ZROK_ENABLE_TOKEN:-}" ]]; then
-      if [[ ! -f "${HOME:-/root}/.zrok/environment.json" ]]; then
+      if [[ ! -f "${zrok_dir}/environment.json" ]]; then
         echo "[entrypoint] enabling zrok environment..."
         zrok enable "${ZROK_ENABLE_TOKEN}" --headless
       fi

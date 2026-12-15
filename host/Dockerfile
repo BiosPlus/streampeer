@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.26-alpine AS builder
+FROM golang:1.26-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -13,23 +13,29 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
     -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
     -o /out/streampeer-host ./cmd/streampeer-host
 
-FROM cloudflare/cloudflared:latest AS cloudflared
-FROM openziti/zrok:latest AS zrok
+FROM cloudflare/cloudflared:latest@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254 AS cloudflared
+FROM openziti/zrok:latest@sha256:c547edf24d5fcd0a48b001b7015a0338563f1a7d2d375d57625f93b3a6c51c91 AS zrok
 
-FROM alpine:3.21
+FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
 RUN apk add --no-cache \
     bash \
     ca-certificates \
     ffmpeg \
     tzdata
 
+RUN addgroup -g 10001 -S streampeer \
+    && adduser -u 10001 -S -G streampeer -h /home/streampeer streampeer \
+    && mkdir -p /home/streampeer/.zrok /dev/shm/streampeer \
+    && chown -R 10001:10001 /home/streampeer /dev/shm/streampeer
+
 COPY --from=builder /out/streampeer-host /usr/local/bin/streampeer-host
 COPY --from=cloudflared /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 COPY --from=zrok /usr/local/bin/zrok /usr/local/bin/zrok
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+RUN chmod 0755 /usr/local/bin/entrypoint.sh
 
-ENV RTMP_LISTEN="127.0.0.1:1935" \
+ENV HOME="/home/streampeer" \
+    RTMP_LISTEN="127.0.0.1:1935" \
     HTTP_LISTEN="127.0.0.1:8080" \
     HLS_DIR="/dev/shm/streampeer" \
     VIEWER_BASE_URL="https://streampeer.pages.dev" \
@@ -39,4 +45,5 @@ ENV RTMP_LISTEN="127.0.0.1:1935" \
     HLS_SEGMENT_TIME="10" \
     HLS_LIST_SIZE="12"
 
+USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

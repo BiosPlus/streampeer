@@ -35,6 +35,8 @@ services:
       start_period: 15s
 
   streampeer-host:
+    # To pull pre-built multi-arch images instead of building locally, comment out `build:` and uncomment `image:`:
+    # image: ghcr.io/biosplus/streampeer-host:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -59,7 +61,12 @@ services:
       - HLS_SEGMENT_TIME=${HLS_SEGMENT_TIME:-10}
       - HLS_LIST_SIZE=${HLS_LIST_SIZE:-12}
     read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     tmpfs:
-      - /dev/shm/streampeer:size=256m,mode=0700
-      - /tmp:size=32m
+      - /dev/shm/streampeer:rw,noexec,nosuid,size=256m,mode=0700,uid=10001,gid=10001
+      - /tmp:rw,noexec,nosuid,size=32m,mode=1777,uid=10001,gid=10001
+      - /home/streampeer/.zrok:rw,noexec,nosuid,size=16m,mode=0700,uid=10001,gid=10001
     restart: unless-stopped
