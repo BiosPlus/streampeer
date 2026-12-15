@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "keyDerivation": [
+    {
+      "name": "vector-1-ascii",
+      "passphrase": "correct-horse-battery-staple",
+      "saltHex": "000102030405060708090a0b0c0d0e0f",
+      "masterKeyHex": "58706c2ee8a34c1ae273dd4acc64b1e2849f24a32c01f31d730fd8e2381bda03",
+      "inviteKeyHex": "51ae3e7b36a7fa72fe30ff5da6df8eb724c12418698c8e9ba32cd5a3e360ef51",
+      "hlsMediaKeyHex": "b2c077675cfe90606f673a18bba78188",
+      "swarmId": "358e56093ad8fddfabd4b998c45d66f23e24de5505bacd2654f942ad226e35b2"
+    },
+    {
+      "name": "vector-2-unicode",
+      "passphrase": "s3cr3t-p@ss-🚀-日本語",
+      "saltHex": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+      "masterKeyHex": "41c1c91c5e4ab2d0042f17b18f771d2295b151c68588826c6e7533d4632663d0",
+      "inviteKeyHex": "6c0b814bc5fb31742cfe29a4f7096e7542b64d769bebfb6c6521319038316bde",
+      "hlsMediaKeyHex": "2fbe5d44742323016ceec016d3cbcba7",
+      "swarmId": "58c9340e8e1890432bc708883a84f981e2ab32c5c4e07c3c55c24bd18e84bae3"
+    }
+  ],
+  "inviteV1": [
+    {
+      "name": "vector-1-ascii",
+      "passphrase": "correct-horse-battery-staple",
+      "saltHex": "000102030405060708090a0b0c0d0e0f",
+      "ivHex": "a0a1a2a3a4a5a6a7a8a9aaab",
+      "originUrl": "https://demo-stream.trycloudflare.com/stream.m3u8",
+      "inviteKeyHex": "51ae3e7b36a7fa72fe30ff5da6df8eb724c12418698c8e9ba32cd5a3e360ef51",
+      "hlsMediaKeyHex": "b2c077675cfe90606f673a18bba78188",
+      "swarmId": "358e56093ad8fddfabd4b998c45d66f23e24de5505bacd2654f942ad226e35b2",
+      "rawHex": "01000102030405060708090a0b0c0d0e0fa0a1a2a3a4a5a6a7a8a9aaabed78e1cd64c56562591509b6b3ca6cfc060c966fd05d635982f3b281e2aa5ce0a29cbf92e16bda32556f1019fcc461a0a71d01916c3fa60c24e18ba5d6459eb450",
+      "fragment": "AQABAgMEBQYHCAkKCwwNDg-goaKjpKWmp6ipqqvteOHNZMVlYlkVCbazymz8BgyWb9BdY1mC87KB4qpc4KKcv5Lha9oyVW8QGfzEYaCnHQGRbD-mDCThi6XWRZ60UA"
+    },
+    {
+      "name": "vector-2-unicode",
+      "passphrase": "s3cr3t-p@ss-🚀-日本語",
+      "saltHex": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+      "ivHex": "112233445566778899aabbcc",
+      "originUrl": "https://origin.example.org:8443/live/stream.m3u8",
+      "inviteKeyHex": "6c0b814bc5fb31742cfe29a4f7096e7542b64d769bebfb6c6521319038316bde",
+      "hlsMediaKeyHex": "2fbe5d44742323016ceec016d3cbcba7",
+      "swarmId": "58c9340e8e1890432bc708883a84f981e2ab32c5c4e07c3c55c24bd18e84bae3",
+      "rawHex": "01f0e1d2c3b4a5968778695a4b3c2d1e0f112233445566778899aabbcc33ef09b001a1501751fee11149416b63b1582cd0bc40bc64b44b9290f401820ead242d21704be9f52f877484fbb32fb1fec6cfd0e5799293d7c4b84afb383aa9",
+      "fragment": "AfDh0sO0pZaHeGlaSzwtHg8RIjNEVWZ3iJmqu8wz7wmwAaFQF1H-4RFJQWtjsVgs0LxAvGS0S5KQ9AGCDq0kLSFwS-n1L4d0hPuzL7H-xs_Q5XmSk9fEuEr7ODqp"
+    }
+  ],
+  "inviteV3": [
+    {
+      "name": "v3-vector-1-ascii",
+      "passphrase": "correct-horse-battery-staple",
+      "saltHex": "000102030405060708090a0b0c0d0e0f",
+      "ivHex": "a0a1a2a3a4a5a6a7a8a9aaab",
+      "manifestPubKeyHex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "originUrl": "https://demo-stream.trycloudflare.com/stream.m3u8",
+      "inviteKeyHex": "51ae3e7b36a7fa72fe30ff5da6df8eb724c12418698c8e9ba32cd5a3e360ef51",
+      "hlsMediaKeyHex": "b2c077675cfe90606f673a18bba78188",
+      "swarmId": "358e56093ad8fddfabd4b998c45d66f23e24de5505bacd2654f942ad226e35b2",
+      "aadHex": "03000102030405060708090a0b0c0d0e0fa0a1a2a3a4a5a6a7a8a9aaabd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "rawHex": "03000102030405060708090a0b0c0d0e0fa0a1a2a3a4a5a6a7a8a9aaabd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511aed78e1cd64c56562591509b6b3ca6cfc060c966fd05d635982f3b281e2aa5ce0a29cbf92e16bda32556f1019fcc461a0a72e49acd39268afd8f4bd8d0c677217ea",
+      "fragment": "AwABAgMEBQYHCAkKCwwNDg-goaKjpKWmp6ipqqvXWpgBgrEKt9VL_tPJZAc6DuFy89qmIyWvAhpo9wdRGu144c1kxWViWRUJtrPKbPwGDJZv0F1jWYLzsoHiqlzgopy_kuFr2jJVbxAZ_MRhoKcuSazTkmiv2PS9jQxnchfq"
+    },
+    {
+      "name": "v3-vector-2-p2p-unicode",
+      "passphrase": "s3cr3t-p@ss-🚀-日本語",
+      "saltHex": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+      "ivHex": "112233445566778899aabbcc",
+      "manifestPubKeyHex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "originUrl": "https://p2p.streampeer.invalid/stream.m3u8",
+      "inviteKeyHex": "6c0b814bc5fb31742cfe29a4f7096e7542b64d769bebfb6c6521319038316bde",
+      "hlsMediaKeyHex": "2fbe5d44742323016ceec016d3cbcba7",
+      "swarmId": "58c9340e8e1890432bc708883a84f981e2ab32c5c4e07c3c55c24bd18e84bae3",
+      "aadHex": "03f0e1d2c3b4a5968778695a4b3c2d1e0f112233445566778899aabbcc3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "rawHex": "03f0e1d2c3b4a5968778695a4b3c2d1e0f112233445566778899aabbcc3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c33ef09b001a150174ebef858535b3763a85431c5b557bc62a85ac9c4a9519e52b53f3e253216f0b43fded7ef918857ed44f65577e16f9fc924a0",
+      "fragment": "A_Dh0sO0pZaHeGlaSzwtHg8RIjNEVWZ3iJmqu8w9QBfD6EOJWpK3CqdNG368nJgszy7ElozAzVXxKvRmDDPvCbABoVAXTr74WFNbN2OoVDHFtVe8YqhaycSpUZ5StT8-JTIW8LQ_3tfvkYhX7UT2VXfhb5_JJKA"
+    }
+  ],
+  "ed25519": [
+    {
+      "name": "ed25519-manifest-1",
+      "seedHex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "publicKeyHex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "manifestText": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:42\n#EXTINF:2.000,\nseg_00042.ts\n",
+      "signatureBase64Url": "2BXS_G_L5GQurl16-ahYf8E5kMFNdh_AC7VSD6oeU2ufm3APLvQoA1xwc_E6CyYdDbgqYMewUbpV3WXGyfrODA",
+      "signatureHex": "d815d2fc6fcbe4642eae5d7af9a8587fc13990c14d761fc00bb5520faa1e536b9f9b700f2ef428035c7073f13a0b261d0db82a60c7b051ba55dd65c6c9face0c"
+    },
+    {
+      "name": "ed25519-manifest-2",
+      "seedHex": "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+      "publicKeyHex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "manifestText": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-KEY:METHOD=AES-128,URI=\"streampeer://local\"\nseg_00007.ts\n",
+      "signatureBase64Url": "PBFk8VaQ0ns-NmgDqaBW4ryvU69krlhR2ykKN3gk9CugeKnKaKnepUubpQcVwMPC812Nq0ygycJx_OiKR938Bw",
+      "signatureHex": "3c1164f15690d27b3e366803a9a056e2bcaf53af64ae5851db290a377824f42ba078a9ca68a9dea54b9ba50715c0c3c2f35d8dab4ca0c9c271fce88a47ddfc07"
+    }
+  ]
+}

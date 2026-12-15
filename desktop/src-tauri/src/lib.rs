@@ -32,7 +32,7 @@ use tokio::{
 use zeroize::Zeroize;
 
 use crate::{
-    crypto::{encrypt_invite_v2, generate_manifest_signer, generate_salt},
+    crypto::{encrypt_invite_v3, generate_manifest_signer, generate_salt},
     origin::{start_origin_server, BroadcasterStats, OriginMetrics, RunningOrigin},
     p2p_seeder::{start_p2p_seeder, RunningP2PSeeder},
     pipeline::{
@@ -557,7 +557,7 @@ async fn start_broadcast(
 
     let origin_manifest_url = format!("{public_base_url}/stream.m3u8");
     let (fragment, keys) =
-        encrypt_invite_v2(&config.passphrase, &salt, &pub_key_bytes, &origin_manifest_url)
+        encrypt_invite_v3(&config.passphrase, &salt, &pub_key_bytes, &origin_manifest_url)
             .map_err(|e| format!("encrypt invite: {e}"))?;
 
     let keyinfo_path = prepare_hls_dir(&hls_dir, &keys.hls_media_key)?;

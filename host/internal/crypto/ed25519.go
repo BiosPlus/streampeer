@@ -12,15 +12,29 @@ import (
 )
 
 const (
-	// VersionV2 is the StreamPeer invite protocol version that embeds a 32-byte
-	// Ed25519 public key for authenticating P2P-gossiped .m3u8 manifests.
+	// VersionV2 is the legacy signed StreamPeer invite protocol version that embeds
+	// a 32-byte Ed25519 public key without AAD header authentication.
+	//
+	// Deprecated: Invite v2 leaves the 61-byte header unauthenticated. Broadcasters
+	// must emit VersionV3 (0x03). Retained for backwards-compatible decryption only.
 	VersionV2 byte = 0x02
+
+	// VersionV3 is the StreamPeer invite protocol version that embeds a 32-byte
+	// Ed25519 public key and authenticates the entire 61-byte header via AES-GCM AAD.
+	VersionV3 byte = 0x03
 
 	// Ed25519PubKeySize is the length of a raw Ed25519 public key in bytes.
 	Ed25519PubKeySize = ed25519.PublicKeySize
 
+	// HeaderSizeV3 is the 61-byte authenticated header length for v2/v3 invites
+	// (1B version + 16B salt + 12B iv + 32B pubKey).
+	HeaderSizeV3 = 1 + SaltSize + IVSize + Ed25519PubKeySize
+
 	// MinPayloadSizeV2 is 1B version + 16B salt + 12B iv + 32B pubKey + 16B GCM tag.
-	MinPayloadSizeV2 = 1 + SaltSize + IVSize + Ed25519PubKeySize + GCMTagSize
+	MinPayloadSizeV2 = HeaderSizeV3 + GCMTagSize
+
+	// MinPayloadSizeV3 is 1B version + 16B salt + 12B iv + 32B pubKey + 16B GCM tag.
+	MinPayloadSizeV3 = HeaderSizeV3 + GCMTagSize
 )
 
 // ErrInvalidPublicKey indicates an Ed25519 public key that is not 32 bytes.
@@ -60,8 +74,38 @@ func VerifyManifest(pubKey ed25519.PublicKey, manifestBytes []byte, sigBase64URL
 	return ed25519.Verify(pubKey, manifestBytes, sig)
 }
 
+// EncryptInviteV3 encrypts originURL with a fresh random IV, embeds the 32-byte
+// Ed25519 manifest public key, and binds the 61-byte header via AES-GCM AAD.
+func EncryptInviteV3(
+	passphrase string,
+	salt []byte,
+	manifestPubKey ed25519.PublicKey,
+	originURL string,
+) (string, DerivedKeys, error) {
+	iv, err := GenerateIV()
+	if err != nil {
+		return "", DerivedKeys{}, err
+	}
+	return EncryptInviteV3WithIV(passphrase, salt, iv, manifestPubKey, originURL)
+}
+
+// EncryptInviteV3WithIV encrypts a v3 invite with explicit salt and IV (for
+// deterministic cross-language test vectors), authenticating the 61-byte header
+// via AES-256-GCM AAD.
+func EncryptInviteV3WithIV(
+	passphrase string,
+	salt, iv []byte,
+	manifestPubKey ed25519.PublicKey,
+	originURL string,
+) (string, DerivedKeys, error) {
+	return encryptSignedInviteWithIV(VersionV3, passphrase, salt, iv, manifestPubKey, originURL, true)
+}
+
 // EncryptInviteV2 encrypts originURL with a fresh random IV and embeds the
-// 32-byte Ed25519 manifest public key in a v2 invite fragment.
+// 32-byte Ed25519 manifest public key in a legacy v2 invite fragment.
+//
+// Deprecated: Use EncryptInviteV3 so the header and manifest public key are
+// authenticated by AES-GCM AAD.
 func EncryptInviteV2(
 	passphrase string,
 	salt []byte,
@@ -75,13 +119,25 @@ func EncryptInviteV2(
 	return EncryptInviteV2WithIV(passphrase, salt, iv, manifestPubKey, originURL)
 }
 
-// EncryptInviteV2WithIV encrypts a v2 invite with explicit salt and IV (for
-// deterministic cross-language test vectors).
+// EncryptInviteV2WithIV encrypts a legacy v2 invite with explicit salt and IV.
+//
+// Deprecated: Use EncryptInviteV3WithIV instead.
 func EncryptInviteV2WithIV(
 	passphrase string,
 	salt, iv []byte,
 	manifestPubKey ed25519.PublicKey,
 	originURL string,
+) (string, DerivedKeys, error) {
+	return encryptSignedInviteWithIV(VersionV2, passphrase, salt, iv, manifestPubKey, originURL, false)
+}
+
+func encryptSignedInviteWithIV(
+	version byte,
+	passphrase string,
+	salt, iv []byte,
+	manifestPubKey ed25519.PublicKey,
+	originURL string,
+	bindAAD bool,
 ) (string, DerivedKeys, error) {
 	if len(salt) != SaltSize {
 		return "", DerivedKeys{}, ErrInvalidSalt
@@ -110,13 +166,20 @@ func EncryptInviteV2WithIV(
 		return "", DerivedKeys{}, fmt.Errorf("aes-gcm: %w", err)
 	}
 
-	ciphertext := gcm.Seal(nil, iv, []byte(originURL), nil)
+	header := make([]byte, 0, HeaderSizeV3)
+	header = append(header, version)
+	header = append(header, salt...)
+	header = append(header, iv...)
+	header = append(header, manifestPubKey...)
 
-	payload := make([]byte, 0, 1+SaltSize+IVSize+Ed25519PubKeySize+len(ciphertext))
-	payload = append(payload, VersionV2)
-	payload = append(payload, salt...)
-	payload = append(payload, iv...)
-	payload = append(payload, manifestPubKey...)
+	var aad []byte
+	if bindAAD {
+		aad = header
+	}
+	ciphertext := gcm.Seal(nil, iv, []byte(originURL), aad)
+
+	payload := make([]byte, 0, len(header)+len(ciphertext))
+	payload = append(payload, header...)
 	payload = append(payload, ciphertext...)
 
 	return base64.RawURLEncoding.EncodeToString(payload), keys, nil

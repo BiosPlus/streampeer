@@ -6,14 +6,20 @@
  */
 
 export const CRYPTO_VERSION = 0x01;
+/**
+ * @deprecated Invite v2 leaves the 61-byte header unauthenticated.
+ * Broadcasters must emit CRYPTO_VERSION_V3 (0x03). Retained for backwards-compatible decryption only.
+ */
 export const CRYPTO_VERSION_V2 = 0x02;
+export const CRYPTO_VERSION_V3 = 0x03;
 export const SALT_SIZE = 16;
 export const IV_SIZE = 12;
 export const ED25519_PUBKEY_SIZE = 32;
 export const GCM_TAG_SIZE = 16;
+export const HEADER_SIZE_V3 = 1 + SALT_SIZE + IV_SIZE + ED25519_PUBKEY_SIZE;
 export const MIN_PAYLOAD_SIZE = 1 + SALT_SIZE + IV_SIZE + GCM_TAG_SIZE;
-export const MIN_PAYLOAD_SIZE_V2 =
-  1 + SALT_SIZE + IV_SIZE + ED25519_PUBKEY_SIZE + GCM_TAG_SIZE;
+export const MIN_PAYLOAD_SIZE_V2 = HEADER_SIZE_V3 + GCM_TAG_SIZE;
+export const MIN_PAYLOAD_SIZE_V3 = HEADER_SIZE_V3 + GCM_TAG_SIZE;
 export const PBKDF2_ITERATIONS = 310_000;
 export const MASTER_KEY_SIZE = 32;
 export const INVITE_KEY_SIZE = 32;
@@ -41,6 +47,7 @@ export interface ParsedInviteFragment {
   salt: Uint8Array<ArrayBuffer>;
   iv: Uint8Array<ArrayBuffer>;
   manifestPubKey?: Uint8Array<ArrayBuffer>;
+  aad?: Uint8Array<ArrayBuffer>;
   ciphertext: Uint8Array<ArrayBuffer>;
 }
 
@@ -48,7 +55,7 @@ export interface DecryptedInvite {
   originUrl: string;
   salt: Uint8Array<ArrayBuffer>;
   keys: DerivedKeys;
-  /** 32-byte Ed25519 public key for authenticating .m3u8 manifests (v2 invites). */
+  /** 32-byte Ed25519 public key for authenticating .m3u8 manifests (v2/v3 invites). */
   manifestPubKey?: Uint8Array<ArrayBuffer>;
 }
 
@@ -151,7 +158,11 @@ export function parseInviteFragment(rawInput: string): ParsedInviteFragment {
   }
 
   const version = raw[0]!;
-  if (version !== CRYPTO_VERSION && version !== CRYPTO_VERSION_V2) {
+  if (
+    version !== CRYPTO_VERSION &&
+    version !== CRYPTO_VERSION_V2 &&
+    version !== CRYPTO_VERSION_V3
+  ) {
     throw new InvalidFragmentError();
   }
 
@@ -164,16 +175,20 @@ export function parseInviteFragment(rawInput: string): ParsedInviteFragment {
   iv.set(raw.subarray(1 + SALT_SIZE, 1 + SALT_SIZE + IV_SIZE));
 
   let manifestPubKey: Uint8Array<ArrayBuffer> | undefined;
+  let aad: Uint8Array<ArrayBuffer> | undefined;
   let ctOffset = 1 + SALT_SIZE + IV_SIZE;
 
-  if (version === CRYPTO_VERSION_V2) {
-    if (raw.length < MIN_PAYLOAD_SIZE_V2) {
+  if (version === CRYPTO_VERSION_V2 || version === CRYPTO_VERSION_V3) {
+    if (raw.length < MIN_PAYLOAD_SIZE_V3) {
       throw new InvalidFragmentError();
     }
     const pubBuf = new ArrayBuffer(ED25519_PUBKEY_SIZE);
     manifestPubKey = new Uint8Array(pubBuf);
     manifestPubKey.set(raw.subarray(ctOffset, ctOffset + ED25519_PUBKEY_SIZE));
-    ctOffset += ED25519_PUBKEY_SIZE;
+    ctOffset = HEADER_SIZE_V3;
+    if (version === CRYPTO_VERSION_V3) {
+      aad = toArrayBufferCopy(raw.subarray(0, HEADER_SIZE_V3));
+    }
   }
 
   const ctSlice = raw.subarray(ctOffset);
@@ -181,7 +196,7 @@ export function parseInviteFragment(rawInput: string): ParsedInviteFragment {
   const ciphertext = new Uint8Array(ctBuf);
   ciphertext.set(ctSlice);
 
-  return { version, salt, iv, manifestPubKey, ciphertext };
+  return { version, salt, iv, manifestPubKey, aad, ciphertext };
 }
 
 function toArrayBufferCopy(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -268,8 +283,29 @@ export async function deriveKeys(
   };
 }
 
+async function aesGcmEncrypt(
+  inviteKey: Uint8Array<ArrayBuffer>,
+  iv: Uint8Array<ArrayBuffer>,
+  plaintext: Uint8Array<ArrayBuffer>,
+  aad?: Uint8Array<ArrayBuffer>
+): Promise<Uint8Array<ArrayBuffer>> {
+  const subtle = getSubtle();
+  const aesKey = await subtle.importKey(
+    "raw",
+    inviteKey,
+    { name: "AES-GCM" },
+    false,
+    ["encrypt"]
+  );
+  const params: AesGcmParams = aad
+    ? { name: "AES-GCM", iv, additionalData: aad, tagLength: GCM_TAG_SIZE * 8 }
+    : { name: "AES-GCM", iv, tagLength: GCM_TAG_SIZE * 8 };
+  const encryptedBuf = await subtle.encrypt(params, aesKey, plaintext);
+  return new Uint8Array(encryptedBuf);
+}
+
 /**
- * Encrypts an origin .m3u8 URL using an explicit salt and IV (for deterministic test vectors).
+ * Encrypts an origin .m3u8 URL as Invite v1 using an explicit salt and IV (for deterministic test vectors).
  */
 export async function encryptInviteWithIV(
   passphrase: string,
@@ -287,26 +323,11 @@ export async function encryptInviteWithIV(
     throw new Error("Origin URL must not be empty.");
   }
 
-  const subtle = getSubtle();
   const salt = toArrayBufferCopy(saltInput);
   const iv = toArrayBufferCopy(ivInput);
   const keys = await deriveKeys(passphrase, salt);
-
-  const aesKey = await subtle.importKey(
-    "raw",
-    keys.inviteKey,
-    { name: "AES-GCM" },
-    false,
-    ["encrypt"]
-  );
-
   const plaintext = toArrayBufferCopy(textEncoder.encode(originUrl));
-  const encryptedBuf = await subtle.encrypt(
-    { name: "AES-GCM", iv, tagLength: GCM_TAG_SIZE * 8 },
-    aesKey,
-    plaintext
-  );
-  const ciphertext = new Uint8Array(encryptedBuf);
+  const ciphertext = await aesGcmEncrypt(keys.inviteKey, iv, plaintext);
 
   const payload = new Uint8Array(1 + SALT_SIZE + IV_SIZE + ciphertext.byteLength);
   payload[0] = CRYPTO_VERSION;
@@ -321,7 +342,7 @@ export async function encryptInviteWithIV(
 }
 
 /**
- * Encrypts an origin .m3u8 URL with a freshly generated CSPRNG salt and IV.
+ * Encrypts an origin .m3u8 URL as Invite v1 with a freshly generated CSPRNG salt and IV.
  */
 export async function encryptInvite(
   passphrase: string,
@@ -333,6 +354,79 @@ export async function encryptInvite(
   globalThis.crypto.getRandomValues(iv);
 
   const { fragment, keys } = await encryptInviteWithIV(passphrase, salt, iv, originUrl);
+  return { fragment, salt, keys };
+}
+
+/**
+ * Encrypts an origin .m3u8 URL as Invite v3 using an explicit salt, IV, and Ed25519
+ * public key, binding the entire 61-byte header into AES-256-GCM AAD.
+ */
+export async function encryptInviteV3WithIV(
+  passphrase: string,
+  saltInput: Uint8Array,
+  ivInput: Uint8Array,
+  manifestPubKeyInput: Uint8Array,
+  originUrl: string
+): Promise<{ fragment: string; keys: DerivedKeys }> {
+  if (saltInput.byteLength !== SALT_SIZE) {
+    throw new Error("Salt must be exactly 16 bytes.");
+  }
+  if (ivInput.byteLength !== IV_SIZE) {
+    throw new Error("IV must be exactly 12 bytes.");
+  }
+  if (manifestPubKeyInput.byteLength !== ED25519_PUBKEY_SIZE) {
+    throw new Error("Ed25519 public key must be exactly 32 bytes.");
+  }
+  if (!originUrl) {
+    throw new Error("Origin URL must not be empty.");
+  }
+
+  const salt = toArrayBufferCopy(saltInput);
+  const iv = toArrayBufferCopy(ivInput);
+  const manifestPubKey = toArrayBufferCopy(manifestPubKeyInput);
+  const keys = await deriveKeys(passphrase, salt);
+
+  const headerBuf = new ArrayBuffer(HEADER_SIZE_V3);
+  const header = new Uint8Array(headerBuf);
+  header[0] = CRYPTO_VERSION_V3;
+  header.set(salt, 1);
+  header.set(iv, 1 + SALT_SIZE);
+  header.set(manifestPubKey, 1 + SALT_SIZE + IV_SIZE);
+
+  const plaintext = toArrayBufferCopy(textEncoder.encode(originUrl));
+  const ciphertext = await aesGcmEncrypt(keys.inviteKey, iv, plaintext, header);
+
+  const payload = new Uint8Array(HEADER_SIZE_V3 + ciphertext.byteLength);
+  payload.set(header, 0);
+  payload.set(ciphertext, HEADER_SIZE_V3);
+
+  return {
+    fragment: encodeBase64Url(payload),
+    keys,
+  };
+}
+
+/**
+ * Encrypts an origin .m3u8 URL as Invite v3 with a freshly generated CSPRNG salt and IV,
+ * authenticating the 61-byte header (including manifestPubKey) via AES-256-GCM AAD.
+ */
+export async function encryptInviteV3(
+  passphrase: string,
+  manifestPubKeyInput: Uint8Array,
+  originUrl: string
+): Promise<{ fragment: string; salt: Uint8Array<ArrayBuffer>; keys: DerivedKeys }> {
+  const salt = new Uint8Array(new ArrayBuffer(SALT_SIZE));
+  const iv = new Uint8Array(new ArrayBuffer(IV_SIZE));
+  globalThis.crypto.getRandomValues(salt);
+  globalThis.crypto.getRandomValues(iv);
+
+  const { fragment, keys } = await encryptInviteV3WithIV(
+    passphrase,
+    salt,
+    iv,
+    manifestPubKeyInput,
+    originUrl
+  );
   return { fragment, salt, keys };
 }
 
@@ -358,11 +452,19 @@ export async function decryptInvite(
 
   let plaintextBuf: ArrayBuffer;
   try {
-    plaintextBuf = await subtle.decrypt(
-      { name: "AES-GCM", iv: parsed.iv, tagLength: GCM_TAG_SIZE * 8 },
-      aesKey,
-      parsed.ciphertext
-    );
+    const decryptParams: AesGcmParams = parsed.aad
+      ? {
+          name: "AES-GCM",
+          iv: parsed.iv,
+          additionalData: parsed.aad,
+          tagLength: GCM_TAG_SIZE * 8,
+        }
+      : {
+          name: "AES-GCM",
+          iv: parsed.iv,
+          tagLength: GCM_TAG_SIZE * 8,
+        };
+    plaintextBuf = await subtle.decrypt(decryptParams, aesKey, parsed.ciphertext);
   } catch {
     throw new DecryptionError();
   }
@@ -388,7 +490,7 @@ export async function decryptInvite(
 
 /**
  * Verifies an unpadded Base64URL Ed25519 signature over raw UTF-8 manifest text
- * using the 32-byte Ed25519 public key embedded in a v2 invite.
+ * using the 32-byte Ed25519 public key embedded in a v2/v3 invite.
  */
 export async function verifyManifestSignature(
   pubKeyInput: Uint8Array,

@@ -24,7 +24,7 @@ pbkdf2 = { version = "0.12", features = ["hmac"] }
 hkdf = "0.12"
 sha2 = "0.10"
 hmac = "0.12"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
 rand = "0.8"
 base64 = "0.22"
 hex = "0.4"

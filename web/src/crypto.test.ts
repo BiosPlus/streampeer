@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import vectors from "../../docs/crypto-vectors.json";
 import {
+  CRYPTO_VERSION_V2,
   DecryptionError,
+  HEADER_SIZE_V3,
   InvalidFragmentError,
   bytesToHex,
   decodeBase64Url,
@@ -8,65 +11,36 @@ import {
   deriveKeys,
   encodeBase64Url,
   encryptInvite,
+  encryptInviteV3,
+  encryptInviteV3WithIV,
   encryptInviteWithIV,
   hexToBytes,
+  verifyManifestSignature,
 } from "./crypto";
 
-interface TestVector {
-  name: string;
-  passphrase: string;
-  saltHex: string;
-  ivHex: string;
-  originUrl: string;
-  inviteKeyHex: string;
-  hlsMediaKeyHex: string;
-  swarmId: string;
-  fragment: string;
-}
-
-// Canonical cross-language test vectors (must match host/internal/crypto/crypto_test.go and docs/CRYPTO_SPEC.md).
-const CANONICAL_VECTORS: TestVector[] = [
-  {
-    name: "vector-1-ascii",
-    passphrase: "correct-horse-battery-staple",
-    saltHex: "000102030405060708090a0b0c0d0e0f",
-    ivHex: "a0a1a2a3a4a5a6a7a8a9aaab",
-    originUrl: "https://demo-stream.trycloudflare.com/stream.m3u8",
-    inviteKeyHex: "51ae3e7b36a7fa72fe30ff5da6df8eb724c12418698c8e9ba32cd5a3e360ef51",
-    hlsMediaKeyHex: "b2c077675cfe90606f673a18bba78188",
-    swarmId: "358e56093ad8fddfabd4b998c45d66f23e24de5505bacd2654f942ad226e35b2",
-    fragment:
-      "AQABAgMEBQYHCAkKCwwNDg-goaKjpKWmp6ipqqvteOHNZMVlYlkVCbazymz8BgyWb9BdY1mC87KB4qpc4KKcv5Lha9oyVW8QGfzEYaCnHQGRbD-mDCThi6XWRZ60UA",
-  },
-  {
-    name: "vector-2-unicode",
-    passphrase: "s3cr3t-p@ss-🚀-日本語",
-    saltHex: "f0e1d2c3b4a5968778695a4b3c2d1e0f",
-    ivHex: "112233445566778899aabbcc",
-    originUrl: "https://origin.example.org:8443/live/stream.m3u8",
-    inviteKeyHex: "6c0b814bc5fb31742cfe29a4f7096e7542b64d769bebfb6c6521319038316bde",
-    hlsMediaKeyHex: "2fbe5d44742323016ceec016d3cbcba7",
-    swarmId: "58c9340e8e1890432bc708883a84f981e2ab32c5c4e07c3c55c24bd18e84bae3",
-    fragment:
-      "AfDh0sO0pZaHeGlaSzwtHg8RIjNEVWZ3iJmqu8wz7wmwAaFQF1H-4RFJQWtjsVgs0LxAvGS0S5KQ9AGCDq0kLSFwS-n1L4d0hPuzL7H-xs_Q5XmSk9fEuEr7ODqp",
-  },
-];
-
-describe("StreamPeer v1 cross-language crypto", () => {
-  for (const vec of CANONICAL_VECTORS) {
-    it(`matches canonical Go vector: ${vec.name}`, async () => {
+describe("StreamPeer cross-language crypto (docs/crypto-vectors.json)", () => {
+  for (const vec of vectors.keyDerivation) {
+    it(`derives expected keys for ${vec.name}`, async () => {
       const salt = hexToBytes(vec.saltHex);
-      const iv = hexToBytes(vec.ivHex);
-
       const keys = await deriveKeys(vec.passphrase, salt);
       expect(bytesToHex(keys.inviteKey)).toBe(vec.inviteKeyHex);
       expect(bytesToHex(keys.hlsMediaKey)).toBe(vec.hlsMediaKeyHex);
       expect(keys.swarmId).toBe(vec.swarmId);
+    });
+  }
+
+  for (const vec of vectors.inviteV1) {
+    it(`matches canonical Invite v1 vector: ${vec.name}`, async () => {
+      const salt = hexToBytes(vec.saltHex);
+      const iv = hexToBytes(vec.ivHex);
 
       const encrypted = await encryptInviteWithIV(vec.passphrase, salt, iv, vec.originUrl);
+      expect(bytesToHex(encrypted.keys.inviteKey)).toBe(vec.inviteKeyHex);
+      expect(bytesToHex(encrypted.keys.hlsMediaKey)).toBe(vec.hlsMediaKeyHex);
+      expect(encrypted.keys.swarmId).toBe(vec.swarmId);
       expect(encrypted.fragment).toBe(vec.fragment);
+      expect(bytesToHex(decodeBase64Url(encrypted.fragment))).toBe(vec.rawHex);
 
-      // Decrypt from bare fragment, #-prefixed fragment, and full invite URL
       for (const input of [
         vec.fragment,
         `#${vec.fragment}`,
@@ -77,11 +51,89 @@ describe("StreamPeer v1 cross-language crypto", () => {
         expect(bytesToHex(decrypted.salt)).toBe(vec.saltHex);
         expect(bytesToHex(decrypted.keys.hlsMediaKey)).toBe(vec.hlsMediaKeyHex);
         expect(decrypted.keys.swarmId).toBe(vec.swarmId);
+        expect(decrypted.manifestPubKey).toBeUndefined();
       }
     });
   }
 
-  it("encrypts and decrypts a random invite round-trip", async () => {
+  for (const vec of vectors.inviteV3) {
+    it(`matches canonical Invite v3 vector with AAD: ${vec.name}`, async () => {
+      const salt = hexToBytes(vec.saltHex);
+      const iv = hexToBytes(vec.ivHex);
+      const pubKey = hexToBytes(vec.manifestPubKeyHex);
+
+      const encrypted = await encryptInviteV3WithIV(
+        vec.passphrase,
+        salt,
+        iv,
+        pubKey,
+        vec.originUrl
+      );
+      expect(bytesToHex(encrypted.keys.inviteKey)).toBe(vec.inviteKeyHex);
+      expect(bytesToHex(encrypted.keys.hlsMediaKey)).toBe(vec.hlsMediaKeyHex);
+      expect(encrypted.keys.swarmId).toBe(vec.swarmId);
+      expect(encrypted.fragment).toBe(vec.fragment);
+
+      const raw = decodeBase64Url(encrypted.fragment);
+      expect(bytesToHex(raw)).toBe(vec.rawHex);
+      expect(bytesToHex(raw.subarray(0, HEADER_SIZE_V3))).toBe(vec.aadHex);
+
+      for (const input of [
+        vec.fragment,
+        `#${vec.fragment}`,
+        `https://streampeer.pages.dev/#${vec.fragment}`,
+      ]) {
+        const decrypted = await decryptInvite(vec.passphrase, input);
+        expect(decrypted.originUrl).toBe(vec.originUrl);
+        expect(bytesToHex(decrypted.salt)).toBe(vec.saltHex);
+        expect(bytesToHex(decrypted.keys.hlsMediaKey)).toBe(vec.hlsMediaKeyHex);
+        expect(decrypted.keys.swarmId).toBe(vec.swarmId);
+        expect(decrypted.manifestPubKey).toBeDefined();
+        expect(bytesToHex(decrypted.manifestPubKey!)).toBe(vec.manifestPubKeyHex);
+      }
+    });
+  }
+
+  for (const vec of vectors.ed25519) {
+    it(`matches canonical Ed25519 vector: ${vec.name}`, async () => {
+      const pubKey = hexToBytes(vec.publicKeyHex);
+      expect(
+        await verifyManifestSignature(pubKey, vec.manifestText, vec.signatureBase64Url)
+      ).toBe(true);
+      expect(
+        await verifyManifestSignature(
+          pubKey,
+          vec.manifestText + "#tampered",
+          vec.signatureBase64Url
+        )
+      ).toBe(false);
+
+      // Verify deterministic signing with WebCrypto using PKCS#8-wrapped 32-byte seed
+      const pkcs8Prefix = hexToBytes("302e020100300506032b657004220420");
+      const seed = hexToBytes(vec.seedHex);
+      const pkcs8 = new Uint8Array(pkcs8Prefix.length + seed.length);
+      pkcs8.set(pkcs8Prefix, 0);
+      pkcs8.set(seed, pkcs8Prefix.length);
+
+      const privKey = await globalThis.crypto.subtle.importKey(
+        "pkcs8",
+        pkcs8,
+        { name: "Ed25519" },
+        false,
+        ["sign"]
+      );
+      const sigBuf = await globalThis.crypto.subtle.sign(
+        "Ed25519",
+        privKey,
+        new TextEncoder().encode(vec.manifestText)
+      );
+      const sigBytes = new Uint8Array(sigBuf);
+      expect(bytesToHex(sigBytes)).toBe(vec.signatureHex);
+      expect(encodeBase64Url(sigBytes)).toBe(vec.signatureBase64Url);
+    });
+  }
+
+  it("encrypts and decrypts a random Invite v1 round-trip", async () => {
     const originUrl = "https://random-session.trycloudflare.com/stream.m3u8";
     const passphrase = "stream-passphrase-roundtrip";
 
@@ -93,41 +145,99 @@ describe("StreamPeer v1 cross-language crypto", () => {
     expect(decrypted.keys.swarmId).toBe(keys.swarmId);
   });
 
+  it("encrypts and decrypts a random Invite v3 round-trip", async () => {
+    const originUrl = "https://p2p.streampeer.invalid/stream.m3u8";
+    const passphrase = "stream-v3-roundtrip";
+    const pubKey = hexToBytes(vectors.ed25519[0]!.publicKeyHex);
+
+    const { fragment, keys } = await encryptInviteV3(passphrase, pubKey, originUrl);
+    const raw = decodeBase64Url(fragment);
+    expect(raw[0]).toBe(0x03);
+
+    const decrypted = await decryptInvite(passphrase, `#${fragment}`);
+    expect(decrypted.originUrl).toBe(originUrl);
+    expect(bytesToHex(decrypted.keys.hlsMediaKey)).toBe(bytesToHex(keys.hlsMediaKey));
+    expect(decrypted.keys.swarmId).toBe(keys.swarmId);
+    expect(bytesToHex(decrypted.manifestPubKey!)).toBe(vectors.ed25519[0]!.publicKeyHex);
+  });
+
+  it("decrypts legacy Invite v2 payloads for backwards compatibility", async () => {
+    const vec = vectors.inviteV3[0]!;
+    const salt = hexToBytes(vec.saltHex);
+    const iv = hexToBytes(vec.ivHex);
+    const pubKey = hexToBytes(vec.manifestPubKeyHex);
+    const keys = await deriveKeys(vec.passphrase, salt);
+
+    const aesKey = await globalThis.crypto.subtle.importKey(
+      "raw",
+      keys.inviteKey,
+      { name: "AES-GCM" },
+      false,
+      ["encrypt"]
+    );
+    const ct = new Uint8Array(
+      await globalThis.crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, tagLength: 128 },
+        aesKey,
+        new TextEncoder().encode(vec.originUrl)
+      )
+    );
+    const rawV2 = new Uint8Array(HEADER_SIZE_V3 + ct.length);
+    rawV2[0] = CRYPTO_VERSION_V2;
+    rawV2.set(salt, 1);
+    rawV2.set(iv, 1 + salt.length);
+    rawV2.set(pubKey, 1 + salt.length + iv.length);
+    rawV2.set(ct, HEADER_SIZE_V3);
+
+    const dec = await decryptInvite(vec.passphrase, encodeBase64Url(rawV2));
+    expect(dec.originUrl).toBe(vec.originUrl);
+    expect(bytesToHex(dec.manifestPubKey!)).toBe(vec.manifestPubKeyHex);
+  });
+
+  it("rejects Invite v3 when any header byte (version, salt, nonce, manifestPubKey) or ciphertext is tampered", async () => {
+    const vec = vectors.inviteV3[0]!;
+    const orig = decodeBase64Url(vec.fragment);
+
+    // Flipping version 0x03 -> 0x02 (downgrade attempt) must fail GCM authentication
+    const downgrade = orig.slice();
+    downgrade[0] = downgrade[0]! ^ 0x01;
+    await expect(
+      decryptInvite(vec.passphrase, encodeBase64Url(downgrade))
+    ).rejects.toThrow(DecryptionError);
+
+    // Flipping version 0x03 -> 0x07 (unsupported version) must fail fragment validation
+    const unknownVer = orig.slice();
+    unknownVer[0] = unknownVer[0]! ^ 0x04;
+    await expect(
+      decryptInvite(vec.passphrase, encodeBase64Url(unknownVer))
+    ).rejects.toThrow(InvalidFragmentError);
+
+    // Flipping 1 bit in salt (offset 1), nonce/iv (offset 17), manifestPubKey (offsets 29 and 60), and tag (last byte)
+    for (const offset of [1, 16, 17, 28, 29, 45, 60, orig.length - 1]) {
+      const tampered = orig.slice();
+      tampered[offset] = tampered[offset]! ^ 0x01;
+      await expect(
+        decryptInvite(vec.passphrase, encodeBase64Url(tampered))
+      ).rejects.toThrow(DecryptionError);
+    }
+  });
+
   it("rejects wrong passphrase with generic DecryptionError", async () => {
-    const vec = CANONICAL_VECTORS[0]!;
+    const vec = vectors.inviteV3[0]!;
     await expect(decryptInvite("wrong-passphrase", vec.fragment)).rejects.toThrow(
       DecryptionError
     );
   });
 
-  it("rejects tampered ciphertext with DecryptionError", async () => {
-    const vec = CANONICAL_VECTORS[0]!;
-    const raw = decodeBase64Url(vec.fragment);
-    raw[raw.length - 1] = raw[raw.length - 1]! ^ 0xff;
-    const tampered = encodeBase64Url(raw);
-
-    await expect(decryptInvite(vec.passphrase, tampered)).rejects.toThrow(DecryptionError);
-  });
-
-  it("rejects unsupported protocol version with InvalidFragmentError", async () => {
-    const vec = CANONICAL_VECTORS[0]!;
-    const raw = decodeBase64Url(vec.fragment);
-    raw[0] = 0x99;
-    const badVersion = encodeBase64Url(raw);
-
-    await expect(decryptInvite(vec.passphrase, badVersion)).rejects.toThrow(
-      InvalidFragmentError
-    );
-  });
-
   it("rejects malformed or padded fragments with InvalidFragmentError", async () => {
-    const vec = CANONICAL_VECTORS[0]!;
+    const vec = vectors.inviteV3[0]!;
     const badInputs = [
       "",
       "#",
       "not-valid-base64!!!",
       `${vec.fragment}=`,
       encodeBase64Url(new Uint8Array([0x01, 0x02, 0x03])),
+      encodeBase64Url(new Uint8Array(HEADER_SIZE_V3 + 15).fill(0x03)), // truncated v3
     ];
     for (const bad of badInputs) {
       await expect(decryptInvite(vec.passphrase, bad)).rejects.toThrow(

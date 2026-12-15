@@ -1,4 +1,4 @@
-# StreamPeer Cryptographic Specification (v1 & v2)
+# StreamPeer Cryptographic Specification (v1, v2 & v3)
 
 This document defines the canonical cryptographic protocol for **StreamPeer**. All three implementations—TypeScript viewer (`web/src/crypto.ts`, WebCrypto API), Rust desktop broadcaster (`desktop/src-tauri/src/crypto.rs`, `aes-gcm` + `ed25519-dalek` + `pbkdf2` + `hkdf`), and Go headless broadcaster (`host/internal/crypto/crypto.go`, `crypto/aes`, `crypto/cipher`, `golang.org/x/crypto/pbkdf2`, `hkdf`)—**MUST** implement this specification identically and pass the same cross-language test vectors.
 
@@ -25,7 +25,9 @@ Because browsers never transmit the URL `#fragment` in HTTP requests, the hostin
 
 Minimum valid v1 payload length: `1 + 16 + 12 + 16 = 45` bytes (`46+` bytes for a non-empty URL).
 
-### Invite v2 Binary Layout (`version = 0x02`)
+### Invite v2 Binary Layout (`version = 0x02`, Deprecated)
+
+> **Deprecated:** Invite v2 leaves the 61-byte unencrypted header (including `manifest_pub_key`) unauthenticated by AES-GCM AAD, allowing an intercepting relay to swap `manifest_pub_key` without knowing the passphrase. Broadcasters **MUST** emit Invite v3 (`0x03`). Decoders retain v2 support only for backwards compatibility with legacy invite links.
 
 Invite v2 embeds the broadcaster's 32-byte Ed25519 public key so viewers can cryptographically authenticate every `.m3u8` manifest (over HTTP `X-StreamPeer-Sig` or WebRTC `streampeer-p2p-v1` DataChannels).
 
@@ -35,9 +37,23 @@ Invite v2 embeds the broadcaster's 32-byte Ed25519 public key so viewers can cry
 | `1` | `16` | `salt` | CSPRNG random salt generated once per broadcast session |
 | `17` | `12` | `iv` | CSPRNG random AES-256-GCM nonce |
 | `29` | `32` | `manifest_pub_key` | Raw 32-byte Ed25519 verifying (public) key for `.m3u8` manifest signatures |
-| `61` | `N + 16` | `ciphertext` | AES-256-GCM ciphertext of UTF-8 origin `.m3u8` URL (or `https://p2p.streampeer.invalid/stream.m3u8` in Direct P2P mode), followed by the 16-byte GCM authentication tag |
+| `61` | `N + 16` | `ciphertext` | AES-256-GCM ciphertext of UTF-8 origin `.m3u8` URL (or `https://p2p.streampeer.invalid/stream.m3u8` in Direct P2P mode), followed by the 16-byte GCM authentication tag (empty AAD) |
 
 Minimum valid v2 payload length: `1 + 16 + 12 + 32 + 16 = 77` bytes (`78+` bytes for a non-empty URL).
+
+### Invite v3 Binary Layout (`version = 0x03`, Current)
+
+Invite v3 preserves the 61-byte header layout of v2 and binds the **entire 61-byte unencrypted header** (`bytes[0..61]`) into AES-256-GCM Additional Authenticated Data (AAD), cryptographically preventing tampering with `version`, `salt`, `iv`, or `manifest_pub_key`.
+
+| Offset | Length (bytes) | Field | Description |
+| :--- | :--- | :--- | :--- |
+| `0` | `1` | `version` | Protocol version byte: `0x03` |
+| `1` | `16` | `salt` | CSPRNG random salt generated once per broadcast session |
+| `17` | `12` | `iv` | CSPRNG random AES-256-GCM nonce |
+| `29` | `32` | `manifest_pub_key` | Raw 32-byte Ed25519 verifying (public) key for `.m3u8` manifest signatures |
+| `61` | `N + 16` | `ciphertext` | AES-256-GCM ciphertext of UTF-8 origin `.m3u8` URL (or `https://p2p.streampeer.invalid/stream.m3u8` in Direct P2P mode), authenticated with `aad = bytes[0..61]`, followed by the 16-byte GCM authentication tag |
+
+Minimum valid v3 payload length: `1 + 16 + 12 + 32 + 16 = 77` bytes (`78+` bytes for a non-empty URL).
 
 ### Encoding
 
@@ -80,8 +96,10 @@ Using `ikm = masterKey` (32 bytes) and `salt = salt` (16 bytes), derive three in
 - **Cipher:** `AES-256-GCM`
 - **Key:** `invite-key` (32 bytes)
 - **Nonce / IV:** `iv` (12 bytes, fresh CSPRNG per encryption)
-- **Plaintext:** UTF-8 bytes of the origin `.m3u8` URL (e.g., `https://example.trycloudflare.com/stream.m3u8` or `https://p2p.streampeer.invalid/stream.m3u8`)
-- **Additional Authenticated Data (AAD):** Empty (`[]byte{}`)
+- **Plaintext:** Non-empty UTF-8 bytes of the origin `.m3u8` URL (e.g., `https://example.trycloudflare.com/stream.m3u8` or `https://p2p.streampeer.invalid/stream.m3u8`). Decoders MUST validate UTF-8 strictly and reject invalid UTF-8 or empty plaintexts as a decryption error.
+- **Additional Authenticated Data (AAD):**
+  - **Invite v3 (`0x03`):** The entire 61-byte header `bytes[0..61]` (`version || salt || iv || manifest_pub_key`), passed as AAD during both encryption and decryption.
+  - **Invite v1 (`0x01`) & v2 (`0x02`, deprecated):** Empty (`[]byte{}`).
 - **Tag length:** 128 bits (16 bytes), appended to the ciphertext (standard WebCrypto / Go `cipher.AEAD.Seal` / Rust `aes-gcm` layout).
 
 ### HLS Segment Encryption (`hls-media-key`)
@@ -90,7 +108,7 @@ Using `ikm = masterKey` (32 bytes) and `salt = salt` (16 bytes), derive three in
 - **Key:** `hls-media-key` (16 bytes)
 - **Key Delivery:** No key is ever served over HTTP. On the viewer, `hls.js` intercepts requests for `streampeer://local` and resolves them directly from memory with the derived 16-byte `hls-media-key`.
 
-### Ed25519 Manifest Signing (Invite v2)
+### Ed25519 Manifest Signing (Invite v2 / v3)
 
 - **Keypair Lifecycle:** Generated once per broadcast session from OS CSPRNG (`OsRng`) strictly in RAM; never written to disk.
 - **Signed Payload:** Raw UTF-8 bytes of the `.m3u8` playlist file.
@@ -98,7 +116,7 @@ Using `ikm = masterKey` (32 bytes) and `salt = salt` (16 bytes), derive three in
 - **Transport:**
   - HTTP origin responses include the header `X-StreamPeer-Sig: <base64url-sig>` (exposed via `Access-Control-Expose-Headers`).
   - Direct P2P DataChannel `manifest` messages carry `{ "t": "manifest", "seq": <u64>, "text": "<m3u8>", "sig": "<base64url-sig>" }`.
-- **Verification:** Viewers holding a v2 `manifest_pub_key` MUST reject any manifest missing a valid Ed25519 signature or carrying a `#EXT-X-MEDIA-SEQUENCE` lower than the latest verified sequence.
+- **Verification:** Viewers holding a v2 or v3 `manifest_pub_key` MUST reject any manifest missing a valid Ed25519 signature or carrying a `#EXT-X-MEDIA-SEQUENCE` lower than the latest verified sequence.
 
 ---
 
@@ -113,7 +131,7 @@ Using `ikm = masterKey` (32 bytes) and `salt = salt` (16 bytes), derive three in
 
 ## 5. Canonical Cross-Language Test Vectors
 
-`desktop/src-tauri/src/crypto.rs`, `host/internal/crypto/crypto_test.go`, and `web/src/crypto.test.ts` all assert bit-for-bit equality against the following vectors:
+The canonical machine-readable test vector fixture lives at [`docs/crypto-vectors.json`](./crypto-vectors.json) and covers PBKDF2/HKDF key derivation, Invite v1, Invite v3 (with 61-byte header AAD), and Ed25519 manifest signing/verification. `desktop/src-tauri/src/crypto.rs`, `host/internal/crypto/*_test.go`, and `web/src/crypto.test.ts` all load and assert bit-for-bit equality against `docs/crypto-vectors.json`, as well as negative tamper checks proving that modifying any byte of `version`, `salt`, `iv`, or `manifest_pub_key` fails Invite v3 decryption.
 
 ### Vector 1 (ASCII)
 - **Passphrase:** `correct-horse-battery-staple`

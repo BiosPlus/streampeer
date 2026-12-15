@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/crypto/pbkdf2"
@@ -83,7 +84,7 @@ type DecryptedInvite struct {
 	OriginURL      string
 	Salt           []byte
 	Keys           DerivedKeys
-	ManifestPubKey []byte // 32-byte Ed25519 public key for v2 invites (nil for v1)
+	ManifestPubKey []byte // 32-byte Ed25519 public key for v2/v3 invites (nil for v1)
 }
 
 // GenerateSalt returns a cryptographically secure random 16-byte salt.
@@ -209,7 +210,7 @@ func DecryptInvite(passphrase, fragment string) (DecryptedInvite, error) {
 	}
 
 	version := raw[0]
-	if version != Version && version != VersionV2 {
+	if version != Version && version != VersionV2 && version != VersionV3 {
 		return DecryptedInvite{}, ErrInvalidFragment
 	}
 
@@ -218,14 +219,18 @@ func DecryptInvite(passphrase, fragment string) (DecryptedInvite, error) {
 
 	iv := raw[1+SaltSize : 1+SaltSize+IVSize]
 	var manifestPubKey []byte
+	var aad []byte
 	var ciphertext []byte
-	if version == VersionV2 {
-		if len(raw) < MinPayloadSizeV2 {
+	if version == VersionV2 || version == VersionV3 {
+		if len(raw) < MinPayloadSizeV3 {
 			return DecryptedInvite{}, ErrInvalidFragment
 		}
 		manifestPubKey = make([]byte, Ed25519PubKeySize)
-		copy(manifestPubKey, raw[1+SaltSize+IVSize:1+SaltSize+IVSize+Ed25519PubKeySize])
-		ciphertext = raw[1+SaltSize+IVSize+Ed25519PubKeySize:]
+		copy(manifestPubKey, raw[1+SaltSize+IVSize:HeaderSizeV3])
+		ciphertext = raw[HeaderSizeV3:]
+		if version == VersionV3 {
+			aad = raw[:HeaderSizeV3]
+		}
 	} else {
 		ciphertext = raw[1+SaltSize+IVSize:]
 	}
@@ -244,12 +249,12 @@ func DecryptInvite(passphrase, fragment string) (DecryptedInvite, error) {
 		return DecryptedInvite{}, ErrDecryptionFailed
 	}
 
-	plaintext, err := gcm.Open(nil, iv, ciphertext, nil)
+	plaintext, err := gcm.Open(nil, iv, ciphertext, aad)
 	if err != nil {
 		return DecryptedInvite{}, ErrDecryptionFailed
 	}
 
-	if len(plaintext) == 0 {
+	if len(plaintext) == 0 || !utf8.Valid(plaintext) {
 		return DecryptedInvite{}, ErrDecryptionFailed
 	}
 

@@ -38,7 +38,7 @@ func run(args []string) error {
 		return err
 	}
 
-	fragment, keys, err := spcrypto.EncryptInviteV2(cfg.StreamPassword, salt, manifestPub, cfg.OriginManifestURL())
+	fragment, keys, err := spcrypto.EncryptInviteV3(cfg.StreamPassword, salt, manifestPub, cfg.OriginManifestURL())
 	if err != nil {
 		return err
 	}
