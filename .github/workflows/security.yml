@@ -87,7 +87,7 @@ jobs:
 
   trivy-docker:
     name: Trivy Container Scan (host/Dockerfile)
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read

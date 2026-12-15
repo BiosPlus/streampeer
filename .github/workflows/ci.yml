@@ -188,7 +188,7 @@ jobs:
   shell-and-docker:
     name: ShellCheck & Host Docker Build
     needs: [go-test]
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout repository

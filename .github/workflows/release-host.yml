@@ -27,7 +27,7 @@ concurrency:
 jobs:
   build-scan-publish:
     name: Build, Scan & Publish Host Image
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - name: Checkout repository
