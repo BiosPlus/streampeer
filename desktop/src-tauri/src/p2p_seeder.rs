@@ -1212,4 +1212,164 @@ mod tests {
         }
         assert!(decode_binary_chunk_frame(&[0u8; 3]).is_none());
     }
+
+    #[test]
+    fn swarm_id_to_info_hash_is_deterministic_and_20_bytes() {
+        let swarm_id = "0102030405060708090a0b0c0d0e0f1011121314aaaaaaaaaaaaaaaaaaaaaaaa";
+        let h1 = swarm_id_to_info_hash(swarm_id);
+        let h2 = swarm_id_to_info_hash(&format!("  {swarm_id}  "));
+        assert_eq!(h1, h2);
+        assert_eq!(h1.chars().count(), 20);
+        let expected: String = (1u8..=20).map(|b| b as char).collect();
+        assert_eq!(h1, expected);
+
+        // Short or invalid hex zero-pads up to 20 bytes
+        let short = swarm_id_to_info_hash("4142");
+        assert_eq!(short.chars().count(), 20);
+        assert!(short.starts_with("AB\0"));
+
+        let invalid = swarm_id_to_info_hash("not-hex!");
+        assert_eq!(invalid, "\0".repeat(20));
+    }
+
+    #[test]
+    fn parse_media_sequence_handles_valid_missing_and_malformed_tags() {
+        let valid = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:42\n#EXTINF:10.0,\nseg_00042.ts\n";
+        assert_eq!(parse_media_sequence(valid), 42);
+
+        let crlf_and_spaces = "#EXTM3U\r\n#EXT-X-MEDIA-SEQUENCE:  1337 \r\n";
+        assert_eq!(parse_media_sequence(crlf_and_spaces), 1337);
+
+        let missing = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n";
+        assert_eq!(parse_media_sequence(missing), 0);
+
+        for malformed in [
+            "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:abc\n",
+            "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:-5\n",
+            "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:\n",
+        ] {
+            assert_eq!(
+                parse_media_sequence(malformed),
+                0,
+                "malformed playlist `{malformed}` should default to 0"
+            );
+        }
+    }
+
+    #[test]
+    fn binary_chunk_frame_roundtrips_empty_multi_chunk_and_rejects_truncated() {
+        // 1. Empty payload roundtrip + exact 4-byte LE reqId header
+        let req_id = 0x0403_0201u32;
+        let empty_frame = encode_binary_chunk_frame(req_id, &[]);
+        assert_eq!(empty_frame, vec![0x01, 0x02, 0x03, 0x04]);
+        let (dec_id, dec_empty) = decode_binary_chunk_frame(&empty_frame).unwrap();
+        assert_eq!(dec_id, req_id);
+        assert!(dec_empty.is_empty());
+
+        // 2. Multi-chunk payload spanning > 2 * CHUNK_SIZE bytes
+        let total_len = CHUNK_SIZE * 2 + 321;
+        let original: Vec<u8> = (0..total_len).map(|i| (i % 251) as u8).collect();
+        let mut reassembled = Vec::with_capacity(total_len);
+        let mut chunk_count = 0usize;
+        for chunk in original.chunks(CHUNK_SIZE) {
+            let frame = encode_binary_chunk_frame(99, chunk);
+            let (id, payload) = decode_binary_chunk_frame(&frame).unwrap();
+            assert_eq!(id, 99);
+            reassembled.extend_from_slice(payload);
+            chunk_count += 1;
+        }
+        assert_eq!(chunk_count, 3);
+        assert_eq!(reassembled, original);
+
+        // 3. Truncated frames (< 4 bytes) must return None
+        for len in 0..4 {
+            assert!(decode_binary_chunk_frame(&vec![0xaa; len]).is_none());
+        }
+    }
+
+    #[test]
+    fn p2p_control_message_json_parsing_and_error_handling() {
+        let samples = [
+            r#"{"t":"hello","role":"seeder","have":["seg_00001.ts"]}"#,
+            r#"{"t":"manifest","seq":7,"text":"EXTM3U","sig":"sig_b64"}"#,
+            r#"{"t":"have","file":"seg_00002.ts"}"#,
+            r#"{"t":"get","reqId":12,"file":"seg_00002.ts"}"#,
+            r#"{"t":"start","reqId":12,"file":"seg_00002.ts","size":4096}"#,
+            r#"{"t":"end","reqId":12}"#,
+            r#"{"t":"err","reqId":12,"msg":"Not found"}"#,
+        ];
+        for raw in samples {
+            let msg: P2pControlMessage = serde_json::from_str(raw).unwrap();
+            let roundtrip: Value =
+                serde_json::from_str(&serde_json::to_string(&msg).unwrap()).unwrap();
+            let orig: Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(roundtrip, orig);
+        }
+
+        for bad in [
+            "",
+            "not-json",
+            r#"{"t":"unknown","reqId":1}"#,
+            r#"{"t":"get","reqId":1}"#,
+            r#"{"t":"get","reqId":"bad","file":"seg_00001.ts"}"#,
+            r#"{"t":"hello","role":"admin","have":[]}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<P2pControlMessage>(bad).is_err(),
+                "expected `{bad}` to fail parsing"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_tracker_message_handles_errors_mismatches_and_malformed_payloads() {
+        let (log_tx, mut log_rx) = mpsc::unbounded_channel();
+        let api = APIBuilder::new().build();
+        let shared = Arc::new(SeederShared {
+            api,
+            proxy: None,
+            filter_lan_host: false,
+            peer_id: "selfPeerId0000000001".to_string(),
+            info_hash: "01234567890123456789".to_string(),
+            hls_dir: std::env::temp_dir(),
+            signing_key: Arc::new(crate::crypto::generate_manifest_signer()),
+            metrics: Arc::new(OriginMetrics::new(60, 10)),
+            log_tx,
+            cancel: CancelToken::new(),
+            latest_manifest: RwLock::new(None),
+            open_channels: Mutex::new(HashMap::new()),
+            peer_connections: Mutex::new(HashMap::new()),
+            pending_offers: Mutex::new(HashMap::new()),
+            connected_count: AtomicUsize::new(0),
+        });
+
+        let ws_write = Arc::new(Mutex::new(futures_util::sink::drain::<WsMessage>()));
+
+        // Malformed JSON is ignored cleanly
+        handle_tracker_message("{not json", Arc::clone(&ws_write), Arc::clone(&shared)).await;
+
+        // Failure reason logs a warning without panicking
+        handle_tracker_message(
+            r#"{"failure reason":"info_hash rejected"}"#,
+            Arc::clone(&ws_write),
+            Arc::clone(&shared),
+        )
+        .await;
+        let warn_log = log_rx.try_recv().expect("expected tracker failure warning");
+        assert_eq!(warn_log.level, "warn");
+        assert!(warn_log.message.contains("info_hash rejected"));
+
+        // Mismatched info_hash, own peer_id, missing peer_id, unknown offer_id, invalid SDP
+        for payload in [
+            r#"{"info_hash":"wrong_hash_000000000","peer_id":"viewer01"}"#,
+            r#"{"info_hash":"01234567890123456789","peer_id":"selfPeerId0000000001"}"#,
+            r#"{"info_hash":"01234567890123456789"}"#,
+            r#"{"info_hash":"01234567890123456789","peer_id":"viewer01","offer_id":"unknown","answer":{"type":"answer","sdp":"v=0"}}"#,
+            r#"{"info_hash":"01234567890123456789","peer_id":"viewer01","offer_id":"off1","offer":{"type":"offer"}}"#,
+        ] {
+            handle_tracker_message(payload, Arc::clone(&ws_write), Arc::clone(&shared)).await;
+        }
+        assert!(shared.peer_connections.lock().await.is_empty());
+        assert!(shared.pending_offers.lock().await.is_empty());
+    }
 }

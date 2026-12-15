@@ -13,9 +13,9 @@ use std::{
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, Path as AxumPath, Query, State,
+        ConnectInfo, FromRequestParts, Path as AxumPath, Query, State,
     },
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    http::{header, request::Parts, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Router,
@@ -201,8 +201,16 @@ struct ServerState {
 }
 
 pub struct RunningOrigin {
+    pub local_addr: SocketAddr,
     pub shutdown_tx: Option<oneshot::Sender<()>>,
     pub server_task: Option<JoinHandle<()>>,
+    pub metrics: Arc<OriginMetrics>,
+    pub screencast_tx: Arc<Mutex<Option<mpsc::Sender<Vec<u8>>>>>,
+    pub screencast_token: String,
+}
+
+pub struct OriginRouterBundle {
+    pub router: Router,
     pub metrics: Arc<OriginMetrics>,
     pub screencast_tx: Arc<Mutex<Option<mpsc::Sender<Vec<u8>>>>>,
     pub screencast_token: String,
@@ -229,13 +237,14 @@ fn generate_screencast_token() -> String {
     hex::encode(buf)
 }
 
-pub async fn start_origin_server(
-    port: u16,
+/// Builds the Axum origin `Router` along with its shared metrics, screencast channel slot,
+/// and per-session screencast WebSocket token.
+pub fn create_origin_router(
     hls_dir: PathBuf,
     signing_key: SigningKey,
     seg_rate_per_min: u32,
     seg_burst: u32,
-) -> Result<RunningOrigin, String> {
+) -> OriginRouterBundle {
     let metrics = Arc::new(OriginMetrics::new(seg_rate_per_min, seg_burst));
     let screencast_tx = Arc::new(Mutex::new(None));
     let screencast_token = generate_screencast_token();
@@ -248,12 +257,31 @@ pub async fn start_origin_server(
         screencast_token: screencast_token.clone(),
     };
 
-    let app = build_origin_router(state);
+    OriginRouterBundle {
+        router: build_origin_router(state),
+        metrics,
+        screencast_tx,
+        screencast_token,
+    }
+}
+
+pub async fn start_origin_server(
+    port: u16,
+    hls_dir: PathBuf,
+    signing_key: SigningKey,
+    seg_rate_per_min: u32,
+    seg_burst: u32,
+) -> Result<RunningOrigin, String> {
+    let bundle = create_origin_router(hls_dir, signing_key, seg_rate_per_min, seg_burst);
+    let app = bundle.router;
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| format!("bind http origin {addr}: {e}"))?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|e| format!("origin local_addr {addr}: {e}"))?;
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
@@ -269,11 +297,12 @@ pub async fn start_origin_server(
     });
 
     Ok(RunningOrigin {
+        local_addr,
         shutdown_tx: Some(shutdown_tx),
         server_task: Some(server_task),
-        metrics,
-        screencast_tx,
-        screencast_token,
+        metrics: bundle.metrics,
+        screencast_tx: bundle.screencast_tx,
+        screencast_token: bundle.screencast_token,
     })
 }
 
@@ -711,12 +740,26 @@ struct ScreencastQuery {
     token: Option<String>,
 }
 
+struct OptionalWebSocketUpgrade(Option<WebSocketUpgrade>);
+
+impl<S: Send + Sync> FromRequestParts<S> for OptionalWebSocketUpgrade {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(
+            WebSocketUpgrade::from_request_parts(parts, state)
+                .await
+                .ok(),
+        ))
+    }
+}
+
 async fn ws_screencast_handler(
-    ws: WebSocketUpgrade,
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Query(query): Query<ScreencastQuery>,
     State(state): State<ServerState>,
+    OptionalWebSocketUpgrade(ws): OptionalWebSocketUpgrade,
 ) -> Response {
     if !remote.ip().is_loopback() {
         return (
@@ -742,6 +785,10 @@ async fn ws_screencast_handler(
     if !token_ok {
         return (StatusCode::FORBIDDEN, "invalid screencast session token").into_response();
     }
+
+    let Some(ws) = ws else {
+        return (StatusCode::UPGRADE_REQUIRED, "websocket upgrade required").into_response();
+    };
 
     ws.on_upgrade(move |socket| handle_screencast_socket(socket, state))
 }

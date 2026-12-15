@@ -3704,6 +3704,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.24.0",
+ "tower",
  "webpki-roots 0.26.11",
  "webrtc",
  "zeroize",

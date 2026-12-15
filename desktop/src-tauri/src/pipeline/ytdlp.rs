@@ -396,6 +396,22 @@ fn build_ytdlp_single_pipe_args(opts: &YtdlpOptions, fmt: &str) -> Result<Vec<St
     Ok(args)
 }
 
+fn build_ytdlp_loaded_info_pipe_args(
+    opts: &YtdlpOptions,
+    info_path: &str,
+    fmt: &str,
+) -> Result<Vec<String>, String> {
+    let mut args = vec![
+        "--load-info-json".into(),
+        info_path.to_string(),
+        "-f".into(),
+        fmt.to_string(),
+    ];
+    append_ytdlp_common_args(&mut args, opts)?;
+    args.extend(["-o".into(), "-".into()]);
+    Ok(args)
+}
+
 /// Checks whether a `yt-dlp -J` JSON payload contains both video-only and audio-only
 /// DASH formats (meaning dual-pipe can stream separate `bv*` + `ba` tracks).
 fn info_json_has_separate_streams(info: &serde_json::Value) -> bool {
@@ -823,9 +839,7 @@ async fn spawn_ytdlp_dual_pipe(
                 "Source has no separate DASH audio/video tracks — using Single-Pipe (-f {fmt})."
             ),
         ));
-        let mut ytdlp_args = vec!["--load-info-json".into(), info_path_str, "-f".into(), fmt];
-        append_ytdlp_common_args(&mut ytdlp_args, opts)?;
-        ytdlp_args.extend(["-o".into(), "-".into()]);
+        let ytdlp_args = build_ytdlp_loaded_info_pipe_args(opts, &info_path_str, &fmt)?;
         return spawn_single_ytdlp_to_ffmpeg(&ytdlp_args, opts.bitrate, ctx).await;
     }
 
@@ -855,23 +869,8 @@ async fn spawn_ytdlp_dual_pipe(
         .local_addr()
         .map_err(|e| format!("audio pipe local_addr: {e}"))?;
 
-    let mut vid_args = vec![
-        "--load-info-json".into(),
-        info_path_str.clone(),
-        "-f".into(),
-        vid_fmt,
-    ];
-    append_ytdlp_common_args(&mut vid_args, opts)?;
-    vid_args.extend(["-o".into(), "-".into()]);
-
-    let mut aud_args = vec![
-        "--load-info-json".into(),
-        info_path_str,
-        "-f".into(),
-        aud_fmt,
-    ];
-    append_ytdlp_common_args(&mut aud_args, opts)?;
-    aud_args.extend(["-o".into(), "-".into()]);
+    let vid_args = build_ytdlp_loaded_info_pipe_args(opts, &info_path_str, &vid_fmt)?;
+    let aud_args = build_ytdlp_loaded_info_pipe_args(opts, &info_path_str, &aud_fmt)?;
 
     let mut tasks = Vec::new();
     let mut vid_child = Command::new(resolve_binary("yt-dlp"))
@@ -1377,5 +1376,177 @@ mod tests {
         assert!(serde_json::from_str::<YtdlpQuality>("\"4k\"").is_err());
         assert!(serde_json::from_str::<YtdlpPipeMode>("\"triple-pipe\"").is_err());
         assert!(serde_json::from_str::<YtdlpBitrate>("\"9999k\"").is_err());
+    }
+
+    #[test]
+    fn split_shell_args_handles_quotes_escapes_unclosed_and_empty() {
+        assert!(split_shell_args("").is_empty());
+        assert!(split_shell_args("   \t\n  ").is_empty());
+
+        // Single quotes preserve spaces and backslashes literally
+        assert_eq!(
+            split_shell_args("'hello world' --fmt='a\\b'"),
+            vec!["hello world", "--fmt=a\\b"]
+        );
+
+        // Double quotes allow escaping and preserve spaces
+        assert_eq!(
+            split_shell_args("--ua=\"Mozilla/5.0 (X11)\" \"escaped \\\"quote\\\"\""),
+            vec!["--ua=Mozilla/5.0 (X11)", "escaped \"quote\""]
+        );
+
+        // Escaped whitespace outside quotes and trailing backslash
+        assert_eq!(
+            split_shell_args("foo\\ bar baz\\\\qux tail\\"),
+            vec!["foo bar", "baz\\qux", "tail"]
+        );
+
+        // Adjacent quoted segments merge into one argument
+        assert_eq!(split_shell_args("foo'bar'\"baz\""), vec!["foobarbaz"]);
+
+        // Unclosed quotes still emit accumulated token without panicking
+        assert_eq!(
+            split_shell_args("'unclosed single"),
+            vec!["unclosed single"]
+        );
+        assert_eq!(
+            split_shell_args("--flag \"unclosed double"),
+            vec!["--flag", "unclosed double"]
+        );
+    }
+
+    #[test]
+    fn ytdlp_format_builders_cover_single_dual_presets_and_copy_mode() {
+        let mut opts = sample_ytdlp_opts("https://example.com/v", None);
+
+        for (quality, expected_h) in [
+            (YtdlpQuality::Q360p, "360"),
+            (YtdlpQuality::Q480p, "480"),
+            (YtdlpQuality::Q720p, "720"),
+            (YtdlpQuality::Q1080p, "1080"),
+            (YtdlpQuality::Q1440p, "1440"),
+        ] {
+            opts.quality = quality;
+            opts.bitrate = YtdlpBitrate::B2000k;
+            assert!(build_single_format(&opts).contains(&format!("height<={expected_h}")));
+            let dual_transcode = build_dual_video_format(&opts);
+            assert!(dual_transcode.contains(&format!("height<={expected_h}")));
+            assert!(dual_transcode.contains("[ext=webm]"));
+
+            opts.bitrate = YtdlpBitrate::Copy;
+            let dual_copy = build_dual_video_format(&opts);
+            assert!(dual_copy.contains(&format!("height<={expected_h}")));
+            assert!(dual_copy.contains("[vcodec^=avc1]"));
+        }
+
+        // Best preset
+        opts.quality = YtdlpQuality::Best;
+        opts.bitrate = YtdlpBitrate::B2000k;
+        assert_eq!(build_single_format(&opts), "b[ext=mp4]/b");
+        assert_eq!(
+            build_dual_video_format(&opts),
+            "bv*[ext=webm]/bv*[ext=mp4]/bv*/b"
+        );
+        assert_eq!(
+            build_dual_audio_format(&opts),
+            "ba[ext=webm]/ba[ext=m4a]/ba"
+        );
+
+        opts.bitrate = YtdlpBitrate::Copy;
+        assert_eq!(
+            build_dual_video_format(&opts),
+            "bv*[vcodec^=avc1][protocol^=m3u8]/bv*[vcodec^=avc1]/b[vcodec^=avc1]/b"
+        );
+        assert_eq!(
+            build_dual_audio_format(&opts),
+            "ba[acodec^=mp4a][protocol^=m3u8]/ba[acodec^=mp4a]/ba[ext=m4a]/ba"
+        );
+
+        // Custom format overrides presets when non-empty, falls back when blank
+        opts.quality = YtdlpQuality::Custom;
+        opts.custom_format = Some("  248+251/best  ".to_string());
+        assert_eq!(build_single_format(&opts), "248+251/best");
+        assert_eq!(build_dual_video_format(&opts), "248+251/best");
+
+        opts.custom_format = Some("   ".to_string());
+        assert_eq!(build_single_format(&opts), "b[ext=mp4]/b");
+    }
+
+    #[test]
+    fn ytdlp_pipe_mode_arg_builders_include_proxy_start_time_and_double_dash() {
+        let mut opts = sample_ytdlp_opts("https://example.com/live", Some("-4 --geo-bypass"));
+        opts.start_time = Some("01:23".to_string());
+        opts.proxy_url = Some("socks5h://127.0.0.1:1080".to_string());
+
+        // Single-pipe
+        let sp_args = build_ytdlp_single_pipe_args(&opts, "b[height<=720]/b").unwrap();
+        assert!(sp_args.windows(2).any(|w| w == ["-f", "b[height<=720]/b"]));
+        assert!(sp_args
+            .windows(2)
+            .any(|w| w == ["--download-sections", "*01:23-inf"]));
+        assert!(sp_args
+            .windows(2)
+            .any(|w| w == ["--proxy", "socks5h://127.0.0.1:1080"]));
+        assert!(sp_args.iter().any(|a| a == "--geo-bypass"));
+        assert_eq!(
+            &sp_args[sp_args.len() - 4..],
+            &["-o", "-", "--", "https://example.com/live"]
+        );
+
+        // Dual-pipe loaded-info args
+        let dp_args =
+            build_ytdlp_loaded_info_pipe_args(&opts, "/dev/shm/.ytdlp-info.json", "bv*").unwrap();
+        assert!(dp_args
+            .windows(2)
+            .any(|w| w == ["--load-info-json", "/dev/shm/.ytdlp-info.json"]));
+        assert!(dp_args.windows(2).any(|w| w == ["-f", "bv*"]));
+        assert!(dp_args
+            .windows(2)
+            .any(|w| w == ["--download-sections", "*01:23-inf"]));
+        assert!(dp_args
+            .windows(2)
+            .any(|w| w == ["--proxy", "socks5h://127.0.0.1:1080"]));
+        assert_eq!(&dp_args[dp_args.len() - 2..], &["-o", "-"]);
+
+        // Direct-URL FFmpeg args with start_time + transcode bitrate
+        opts.bitrate = YtdlpBitrate::B3500k;
+        let (ff_args, _) = build_ffmpeg_direct_url_args_and_env(
+            &opts,
+            "https://cdn.example.com/video.mp4",
+            None,
+            Path::new("/dev/shm/test-hls"),
+            Path::new("/dev/shm/test-hls/.streampeer.keyinfo"),
+            10,
+            12,
+        );
+        assert!(ff_args.windows(2).any(|w| w == ["-ss", "01:23"]));
+        assert!(ff_args.windows(2).any(|w| w == ["-b:v", "3500k"]));
+        assert!(ff_args.windows(2).any(|w| w == ["-bufsize", "7000k"]));
+        assert!(ff_args.windows(2).any(|w| w == ["-map_metadata", "-1"]));
+    }
+
+    #[test]
+    fn ytdlp_bitrate_rate_and_bufsize_mappings() {
+        assert_eq!(YtdlpBitrate::Copy.ffmpeg_rate_and_bufsize(), None);
+        assert_eq!(
+            YtdlpBitrate::B1000k.ffmpeg_rate_and_bufsize(),
+            Some(("1000k", "2000k"))
+        );
+        assert_eq!(
+            YtdlpBitrate::B2000k.ffmpeg_rate_and_bufsize(),
+            Some(("2000k", "4000k"))
+        );
+        assert_eq!(
+            YtdlpBitrate::B3500k.ffmpeg_rate_and_bufsize(),
+            Some(("3500k", "7000k"))
+        );
+        assert_eq!(
+            YtdlpBitrate::B5000k.ffmpeg_rate_and_bufsize(),
+            Some(("5000k", "10000k"))
+        );
+        assert_eq!(
+            YtdlpBitrate::B8000k.ffmpeg_rate_and_bufsize(),
+            Some(("8000k", "16000k"))
+        );
     }
 }

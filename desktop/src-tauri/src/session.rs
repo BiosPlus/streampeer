@@ -48,6 +48,8 @@ pub enum BroadcastError {
     MissingPublicBaseUrl,
     #[error("yt-dlp URL is required in yt-dlp mode.")]
     MissingYtdlpUrl,
+    #[error("{0}")]
+    InvalidConfig(String),
     #[error("encrypt invite: {0}")]
     Crypto(#[from] CryptoError),
     #[error("{0}")]
@@ -623,55 +625,81 @@ pub async fn connect_vpn_session(
             }
         };
         let app_state = app_ks.state::<AppState>();
-        if let Some(sess) = app_state.session.lock().await.take() {
-            sess.stop().await;
-            let _ = app_ks.emit("streampeer://stats", BroadcasterStats::default());
-            let _ = app_ks.emit(
-                "streampeer://log",
-                LogEvent::now(
-                    "host",
-                    "error",
-                    format!(
-                        "[KILLSWITCH] Broadcast terminated immediately to prevent IP leak: {reason}"
-                    ),
-                ),
-            );
-        }
-        stop_vpn_resources(&app_state).await;
-        let tripped = VpnStatus {
-            mode: vpn_mode,
-            state: VpnState::KillswitchTripped,
-            killswitch: true,
-            exit_ip: None,
-            interface_name: None,
-            endpoint: None,
-            detail: Some(reason),
-        };
-        *app_state.vpn_status.lock().await = tripped.clone();
-        let _ = app_ks.emit("streampeer://vpn-status", tripped);
+        let tripped = handle_killswitch_trip(&app_state, vpn_mode, reason, |event| match event {
+            VpnSessionUiEvent::StatsReset => {
+                let _ = app_ks.emit("streampeer://stats", BroadcasterStats::default());
+            }
+            VpnSessionUiEvent::Log(ev) => {
+                let _ = app_ks.emit("streampeer://log", ev);
+            }
+            VpnSessionUiEvent::VpnStatus(st) => {
+                let _ = app_ks.emit("streampeer://vpn-status", st);
+            }
+        })
+        .await;
+        let _ = tripped;
     });
 
     Ok(status)
 }
 
-pub async fn disconnect_vpn_session(
-    app: &AppHandle,
+pub(crate) enum VpnSessionUiEvent {
+    StatsReset,
+    Log(LogEvent),
+    VpnStatus(VpnStatus),
+}
+
+pub(crate) async fn handle_killswitch_trip<F>(
     state: &AppState,
-) -> Result<VpnStatus, VpnError> {
+    vpn_mode: VpnMode,
+    reason: String,
+    mut emit: F,
+) -> VpnStatus
+where
+    F: FnMut(VpnSessionUiEvent),
+{
+    if let Some(sess) = state.session.lock().await.take() {
+        sess.stop().await;
+        emit(VpnSessionUiEvent::StatsReset);
+        emit(VpnSessionUiEvent::Log(LogEvent::now(
+            "host",
+            "error",
+            format!("[KILLSWITCH] Broadcast terminated immediately to prevent IP leak: {reason}"),
+        )));
+    }
+    stop_vpn_resources(state).await;
+    let tripped = VpnStatus {
+        mode: vpn_mode,
+        state: VpnState::KillswitchTripped,
+        killswitch: true,
+        exit_ip: None,
+        interface_name: None,
+        endpoint: None,
+        detail: Some(reason),
+    };
+    *state.vpn_status.lock().await = tripped.clone();
+    emit(VpnSessionUiEvent::VpnStatus(tripped.clone()));
+    tripped
+}
+
+pub(crate) async fn disconnect_vpn_with_emit<F>(
+    state: &AppState,
+    mut emit: F,
+) -> Result<VpnStatus, VpnError>
+where
+    F: FnMut(VpnSessionUiEvent),
+{
     // Fail-closed: if killswitch is active and broadcast is live, stop broadcast BEFORE disconnecting VPN
     let ks_active = state.vpn_status.lock().await.killswitch;
     if ks_active {
         if let Some(sess) = state.session.lock().await.take() {
             sess.stop().await;
-            let _ = app.emit("streampeer://stats", BroadcasterStats::default());
-            let _ = app.emit(
-                "streampeer://log",
-                LogEvent::now(
-                    "host",
-                    "warn",
-                    "[KILLSWITCH] Stopped active broadcast before disconnecting VPN.",
-                ),
-            );
+            emit(VpnSessionUiEvent::StatsReset);
+            emit(VpnSessionUiEvent::Log(LogEvent::now(
+                "host",
+                "warn",
+                "[KILLSWITCH] Stopped active broadcast before disconnecting VPN.",
+            )));
         }
     }
 
@@ -687,8 +715,26 @@ pub async fn disconnect_vpn_session(
         detail: Some("VPN disconnected and credentials zeroized.".into()),
     };
     *state.vpn_status.lock().await = status.clone();
-    let _ = app.emit("streampeer://vpn-status", status.clone());
+    emit(VpnSessionUiEvent::VpnStatus(status.clone()));
     Ok(status)
+}
+
+pub async fn disconnect_vpn_session(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<VpnStatus, VpnError> {
+    disconnect_vpn_with_emit(state, |event| match event {
+        VpnSessionUiEvent::StatsReset => {
+            let _ = app.emit("streampeer://stats", BroadcasterStats::default());
+        }
+        VpnSessionUiEvent::Log(ev) => {
+            let _ = app.emit("streampeer://log", ev);
+        }
+        VpnSessionUiEvent::VpnStatus(st) => {
+            let _ = app.emit("streampeer://vpn-status", st);
+        }
+    })
+    .await
 }
 
 fn spawn_log_forwarder(
@@ -981,15 +1027,77 @@ async fn start_source_pipeline(
     Ok(())
 }
 
+/// Validates broadcast startup configuration before stopping an active session or touching disk.
+pub fn validate_broadcast_config(
+    config: &BroadcastStartConfig,
+    vpn_connected: bool,
+) -> Result<(), BroadcastError> {
+    if config.passphrase.trim().is_empty() {
+        return Err(BroadcastError::EmptyPassphrase);
+    }
+
+    if config.require_vpn && !vpn_connected {
+        return Err(BroadcastError::VpnRequired);
+    }
+
+    if config.http_port == 0 {
+        return Err(BroadcastError::InvalidConfig(
+            "HTTP origin port must be between 1 and 65535.".to_string(),
+        ));
+    }
+
+    if config.source_mode == SourceMode::Rtmp && config.rtmp_port == 0 {
+        return Err(BroadcastError::InvalidConfig(
+            "RTMP port must be between 1 and 65535.".to_string(),
+        ));
+    }
+
+    if config.egress_mode == EgressMode::Custom {
+        let raw = config
+            .public_base_url
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
+        if raw.is_empty() {
+            return Err(BroadcastError::MissingPublicBaseUrl);
+        }
+        if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(BroadcastError::InvalidConfig(
+                "Public Base URL must not contain whitespace or control characters.".to_string(),
+            ));
+        }
+        let lower = raw.to_ascii_lowercase();
+        let rest = lower
+            .strip_prefix("https://")
+            .or_else(|| lower.strip_prefix("http://"))
+            .ok_or_else(|| {
+                BroadcastError::InvalidConfig(
+                    "Public Base URL must start with http:// or https://.".to_string(),
+                )
+            })?;
+        if rest.is_empty() || rest.starts_with('/') {
+            return Err(BroadcastError::InvalidConfig(
+                "Public Base URL must include a valid host after http(s)://.".to_string(),
+            ));
+        }
+    }
+
+    if config.source_mode == SourceMode::Ytdlp {
+        let raw = config.ytdlp_url.as_deref().map(str::trim).unwrap_or("");
+        if raw.is_empty() {
+            return Err(BroadcastError::MissingYtdlpUrl);
+        }
+        crate::pipeline::validate_ytdlp_url(raw).map_err(BroadcastError::Pipeline)?;
+    }
+
+    Ok(())
+}
+
 pub async fn start_broadcast_session(
     app: &AppHandle,
     state: &AppState,
     config: BroadcastStartConfig,
 ) -> Result<SessionInfo, BroadcastError> {
-    if config.passphrase.trim().is_empty() {
-        return Err(BroadcastError::EmptyPassphrase);
-    }
-
     let vpn_routing: VpnRoutingContext = {
         let guard = state.vpn.lock().await;
         guard
@@ -998,9 +1106,7 @@ pub async fn start_broadcast_session(
             .unwrap_or_default()
     };
 
-    if config.require_vpn && !vpn_routing.connected {
-        return Err(BroadcastError::VpnRequired);
-    }
+    validate_broadcast_config(&config, vpn_routing.connected)?;
 
     // Stop any previous session cleanly
     if let Some(prev) = state.session.lock().await.take() {
@@ -1233,11 +1339,15 @@ pub async fn get_broadcaster_stats(state: &AppState) -> BroadcasterStats {
     }
 }
 
-pub async fn run_terminal_command_impl(
-    app: &AppHandle,
+pub(crate) async fn dispatch_terminal_command<F, Fut>(
     state: &AppState,
     command: &str,
-) -> Result<String, BroadcastError> {
+    on_stop: F,
+) -> Result<String, BroadcastError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let trimmed = command.trim();
     let mut parts = trimmed.split_whitespace();
     let Some(cmd) = parts.next() else {
@@ -1297,13 +1407,21 @@ pub async fn run_terminal_command_impl(
             }
         }
         "stop" => {
-            stop_broadcast_session(app, state).await;
+            on_stop().await;
             Ok("Broadcast stopped and RAM disk wiped.".into())
         }
         other => Ok(format!(
             "Unknown command '{other}'. Type 'help' for available commands."
         )),
     }
+}
+
+pub async fn run_terminal_command_impl(
+    app: &AppHandle,
+    state: &AppState,
+    command: &str,
+) -> Result<String, BroadcastError> {
+    dispatch_terminal_command(state, command, || stop_broadcast_session(app, state)).await
 }
 
 #[cfg(test)]
@@ -1522,5 +1640,308 @@ mod tests {
             vpn_err_json,
             serde_json::json!("Stop the active broadcast before changing VPN connections.")
         );
+    }
+
+    fn sample_broadcast_config() -> BroadcastStartConfig {
+        BroadcastStartConfig {
+            passphrase: "correct-horse-battery".to_string(),
+            source_mode: SourceMode::Screencast,
+            egress_mode: EgressMode::P2p,
+            public_base_url: None,
+            viewer_base_url: "https://streampeer.pages.dev".to_string(),
+            http_port: 8080,
+            rtmp_port: 11935,
+            rtmp_username: None,
+            rtmp_password: None,
+            ytdlp_url: None,
+            ytdlp_start_time: None,
+            ytdlp_quality: None,
+            ytdlp_custom_format: None,
+            ytdlp_pipe_mode: None,
+            ytdlp_bitrate: None,
+            ytdlp_extra_args: None,
+            hls_segment_time: 10,
+            hls_list_size: 12,
+            rate_limit_per_min: 24,
+            rate_limit_burst: 6,
+            require_vpn: false,
+        }
+    }
+
+    fn make_dummy_active_session(hls_dir: PathBuf) -> ActiveSession {
+        let cancel = CancelToken::new();
+        let metrics = Arc::new(OriginMetrics::new(24, 6));
+        ActiveSession {
+            id: 42,
+            info: SessionInfo {
+                running: true,
+                source_mode: SourceMode::Rtmp,
+                egress_mode: EgressMode::P2p,
+                invite_url: "https://streampeer.pages.dev/#testfragment".to_string(),
+                public_base_url: "https://p2p.streampeer.invalid".to_string(),
+                local_origin_url: "http://127.0.0.1:8080".to_string(),
+                swarm_id: "ab".repeat(32),
+                swarm_id_short: "abababababab".to_string(),
+                ed25519_fingerprint: "cdcdcdcdcdcd".to_string(),
+                rtmp_ingest_url: "rtmp://127.0.0.1:11935/live/stream".to_string(),
+                screencast_ws_url: "ws://127.0.0.1:8080/_screencast?token=tok".to_string(),
+                hls_dir: hls_dir.display().to_string(),
+            },
+            hls_dir,
+            ram_disk_device: None,
+            hls_media_key: [0x11u8; 16],
+            cancel,
+            origin: None,
+            p2p_seeder: None,
+            metrics,
+            tunnel_child: None,
+            ytdlp_children: Vec::new(),
+            ffmpeg_child: None,
+            task_handles: Vec::new(),
+            stats_task: None,
+            log_task: None,
+        }
+    }
+
+    #[test]
+    fn validate_broadcast_config_rejects_invalid_inputs_and_accepts_valid_configs() {
+        // Valid baseline
+        let base = sample_broadcast_config();
+        assert!(validate_broadcast_config(&base, false).is_ok());
+
+        // Empty / whitespace passphrase
+        let mut cfg = base.clone();
+        cfg.passphrase = "   ".to_string();
+        assert!(matches!(
+            validate_broadcast_config(&cfg, false),
+            Err(BroadcastError::EmptyPassphrase)
+        ));
+
+        // Require VPN when disconnected
+        let mut cfg = base.clone();
+        cfg.require_vpn = true;
+        assert!(matches!(
+            validate_broadcast_config(&cfg, false),
+            Err(BroadcastError::VpnRequired)
+        ));
+        assert!(validate_broadcast_config(&cfg, true).is_ok());
+
+        // Invalid HTTP port
+        let mut cfg = base.clone();
+        cfg.http_port = 0;
+        assert!(matches!(
+            validate_broadcast_config(&cfg, false),
+            Err(BroadcastError::InvalidConfig(_))
+        ));
+
+        // Invalid RTMP port when RTMP source is selected
+        let mut cfg = base.clone();
+        cfg.source_mode = SourceMode::Rtmp;
+        cfg.rtmp_port = 0;
+        assert!(matches!(
+            validate_broadcast_config(&cfg, false),
+            Err(BroadcastError::InvalidConfig(_))
+        ));
+
+        // Missing or invalid custom origin URL
+        let mut cfg = base.clone();
+        cfg.egress_mode = EgressMode::Custom;
+        cfg.public_base_url = None;
+        assert!(matches!(
+            validate_broadcast_config(&cfg, false),
+            Err(BroadcastError::MissingPublicBaseUrl)
+        ));
+        for bad_url in [
+            "ftp://example.com",
+            "https://",
+            "http:///path",
+            "https://a.com/ b",
+        ] {
+            cfg.public_base_url = Some(bad_url.to_string());
+            assert!(
+                matches!(
+                    validate_broadcast_config(&cfg, false),
+                    Err(BroadcastError::InvalidConfig(_))
+                ),
+                "expected `{bad_url}` to be rejected"
+            );
+        }
+        cfg.public_base_url = Some("https://stream.example.org/".to_string());
+        assert!(validate_broadcast_config(&cfg, false).is_ok());
+
+        // Missing or invalid yt-dlp URL
+        let mut cfg = base;
+        cfg.source_mode = SourceMode::Ytdlp;
+        cfg.ytdlp_url = Some("   ".to_string());
+        assert!(matches!(
+            validate_broadcast_config(&cfg, false),
+            Err(BroadcastError::MissingYtdlpUrl)
+        ));
+        cfg.ytdlp_url = Some("file:///etc/passwd".to_string());
+        assert!(matches!(
+            validate_broadcast_config(&cfg, false),
+            Err(BroadcastError::Pipeline(_))
+        ));
+        cfg.ytdlp_url = Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string());
+        assert!(validate_broadcast_config(&cfg, false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn terminal_command_dispatch_covers_help_env_status_invite_stop_and_unknown() {
+        let state = AppState::new();
+
+        // Empty / whitespace returns empty string
+        assert_eq!(
+            dispatch_terminal_command(&state, "   ", || async {})
+                .await
+                .unwrap(),
+            ""
+        );
+
+        // help
+        let help = dispatch_terminal_command(&state, "help", || async {})
+            .await
+            .unwrap();
+        for cmd in ["status", "invite", "env", "stop", "help"] {
+            assert!(help.contains(cmd), "help missing `{cmd}`");
+        }
+
+        // env
+        let env_out = dispatch_terminal_command(&state, "env", || async {})
+            .await
+            .unwrap();
+        assert!(env_out.contains("ffmpeg:"));
+        assert!(env_out.contains("platform:"));
+        assert!(env_out.contains("ram_disk:"));
+
+        // status / invite when idle
+        assert_eq!(
+            dispatch_terminal_command(&state, "status", || async {})
+                .await
+                .unwrap(),
+            "IDLE — no active broadcast."
+        );
+        assert_eq!(
+            dispatch_terminal_command(&state, "invite", || async {})
+                .await
+                .unwrap(),
+            "No active broadcast. Start a broadcast first."
+        );
+
+        // unknown command
+        let unknown = dispatch_terminal_command(&state, "bogus arg1", || async {})
+            .await
+            .unwrap();
+        assert_eq!(
+            unknown,
+            "Unknown command 'bogus'. Type 'help' for available commands."
+        );
+
+        // status / invite / stop with an active session
+        let dir =
+            std::env::temp_dir().join(format!("streampeer-term-cmd-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        *state.session.lock().await = Some(make_dummy_active_session(dir.clone()));
+
+        let status_live = dispatch_terminal_command(&state, "status", || async {})
+            .await
+            .unwrap();
+        assert!(status_live.contains("RUNNING (rtmp)"), "{status_live}");
+        assert!(status_live.contains("abababababab"), "{status_live}");
+
+        let invite_live = dispatch_terminal_command(&state, "invite", || async {})
+            .await
+            .unwrap();
+        assert_eq!(invite_live, "https://streampeer.pages.dev/#testfragment");
+
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped_flag = Arc::clone(&stopped);
+        let stop_out = dispatch_terminal_command(&state, "stop", || async move {
+            stopped_flag.store(true, Ordering::SeqCst);
+        })
+        .await
+        .unwrap();
+        assert!(stopped.load(Ordering::SeqCst));
+        assert_eq!(stop_out, "Broadcast stopped and RAM disk wiped.");
+
+        if let Some(sess) = state.session.lock().await.take() {
+            sess.stop().await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn killswitch_trip_and_disconnect_enforce_fail_closed_state_transitions() {
+        let dir =
+            std::env::temp_dir().join(format!("streampeer-killswitch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let keyinfo = prepare_hls_dir(&dir, &[0x22u8; 16]).unwrap();
+        assert!(dir.join(".streampeer.key").exists());
+
+        let state = AppState::new();
+        *state.vpn_status.lock().await = VpnStatus {
+            mode: VpnMode::Proxy,
+            state: VpnState::Connected,
+            killswitch: true,
+            exit_ip: Some("198.51.100.7".into()),
+            interface_name: None,
+            endpoint: Some("socks5://127.0.0.1:1080".into()),
+            detail: None,
+        };
+        *state.session.lock().await = Some(make_dummy_active_session(dir.clone()));
+
+        let mut events = Vec::new();
+        let tripped = handle_killswitch_trip(
+            &state,
+            VpnMode::Proxy,
+            "proxy health check failed".to_string(),
+            |ev| events.push(ev),
+        )
+        .await;
+
+        assert_eq!(tripped.state, VpnState::KillswitchTripped);
+        assert!(tripped.killswitch);
+        assert_eq!(tripped.detail.as_deref(), Some("proxy health check failed"));
+        assert!(state.session.lock().await.is_none());
+        assert!(!dir.join(".streampeer.key").exists());
+        assert!(!keyinfo.exists());
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, VpnSessionUiEvent::StatsReset)));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, VpnSessionUiEvent::Log(l) if l.level == "error" && l.message.contains("KILLSWITCH"))));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, VpnSessionUiEvent::VpnStatus(s) if s.state == VpnState::KillswitchTripped)));
+
+        // Disconnect with active killswitch + live session stops session before resetting VPN state
+        let keyinfo2 = prepare_hls_dir(&dir, &[0x33u8; 16]).unwrap();
+        *state.vpn_status.lock().await = VpnStatus {
+            mode: VpnMode::Wireguard,
+            state: VpnState::Connected,
+            killswitch: true,
+            exit_ip: Some("198.51.100.8".into()),
+            interface_name: Some("spwg0".into()),
+            endpoint: Some("198.51.100.8:51820".into()),
+            detail: None,
+        };
+        *state.session.lock().await = Some(make_dummy_active_session(dir.clone()));
+
+        let mut disc_events = Vec::new();
+        let disconnected = disconnect_vpn_with_emit(&state, |ev| disc_events.push(ev))
+            .await
+            .unwrap();
+        assert_eq!(disconnected.mode, VpnMode::Disabled);
+        assert_eq!(disconnected.state, VpnState::Disconnected);
+        assert!(!disconnected.killswitch);
+        assert!(state.session.lock().await.is_none());
+        assert!(!keyinfo2.exists());
+        assert!(disc_events
+            .iter()
+            .any(|e| matches!(e, VpnSessionUiEvent::StatsReset)));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -203,3 +203,36 @@ StreamPeer ensures encrypted media segments and transient HLS key files never to
 | **Eavesdropper with Invite Link** | Public `#<base64url>` blob (version, salt, IV, Ed25519 pubkey, ciphertext) | Origin `.m3u8` URL, `hls-media-key`, `swarm-id` (requires passphrase) |
 | **Malicious Peer in Swarm** | Encrypted segments and signed `.m3u8` manifests | Cannot forge or roll back playlists (Ed25519 + monotonic sequence check); leechers are choked by tit-for-tat and rate-limited (`429`) on HTTP |
 | **Broadcaster Disk Forensics** | App binary and OS files only | Live segments, AES-128 key, and VPN credentials (kept in `/dev/shm` or macOS RAM disk and zeroized/detached on exit) |
+
+---
+
+## 8. Broadcaster Parity Boundary: Desktop (Rust) vs Headless Host (Go)
+
+StreamPeer maintains two broadcaster implementations: the **Desktop Broadcaster** ([`desktop/src-tauri/`](../desktop/src-tauri)) in Rust + Tauri v2, and the **Headless Host** ([`host/`](../host)) in Go. To prevent silent security or protocol drift while allowing each target to serve its deployment model cleanly, features are governed by the explicit parity boundary below.
+
+> **Change Policy:** Any modification to a **Must-Match** row MUST update both `desktop/src-tauri/` and `host/` (and `web/`, where viewer-facing) in lockstep, accompanied by canonical test vectors in [`docs/crypto-vectors.json`](./crypto-vectors.json) or [`docs/p2p-protocol-vectors.json`](./p2p-protocol-vectors.json).
+
+### Parity Matrix
+
+| Category | Feature / Invariant | Desktop (`desktop/src-tauri/`) | Headless Host (`host/`) | Enforcement / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Must-Match** | **Invite v3 AES-GCM AAD** | `crypto.rs` (`VERSION_V3`) | `internal/crypto/crypto.go` | 61-byte header `bytes[0..61]` (`version \|\| salt \|\| iv \|\| manifest_pub_key`) authenticated as AAD; v1/v2 decode compatibility retained. Verified via [`crypto-vectors.json`](./crypto-vectors.json). |
+| **Must-Match** | **PBKDF2 / HKDF Key Derivation** | `crypto.rs::derive_keys` | `internal/crypto/crypto.go` | `PBKDF2-HMAC-SHA256` (`310_000` iterations) + `HKDF-SHA256` (`streampeer-v1-invite`, `streampeer-v1-hls-aes128`, `streampeer-v1-swarm-id`). |
+| **Must-Match** | **Ed25519 Manifest Signing (`X-StreamPeer-Sig`)** | `crypto.rs` + `origin.rs` | `internal/crypto/ed25519.go` + `internal/server/server.go` | Ephemeral RAM-only Ed25519 keypair; unpadded Base64URL signature over raw `.m3u8` UTF-8 bytes in `X-StreamPeer-Sig`. |
+| **Must-Match** | **UTF-8 Validation & Key Zeroization** | `crypto.rs`, `session.rs`, `vpn/` (`zeroize`) | `internal/crypto/crypto.go` (`utf8.Valid`, `Zeroize`) | Reject empty or non-UTF-8 invite plaintexts; zeroize key buffers, passphrases, and VPN/HLS secrets on drop/cleanup. |
+| **Must-Match** | **Loopback-Only Proxy IP Trust** | `origin.rs::extract_client_ip` | `internal/server/server.go::ExtractClientIP*` | Honor `CF-Connecting-IP` / `X-Forwarded-For` only when the TCP peer is loopback (or an explicitly configured `TRUSTED_PROXIES` CIDR in `host/`). |
+| **Must-Match** | **CORS & Private Network Access (PNA)** | `origin.rs::apply_cors_headers` | `internal/server/server.go::setCORSHeaders` | `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Private-Network: true`, `Access-Control-Expose-Headers: Content-Length, Content-Range, X-StreamPeer-Sig`, `OPTIONS` → `204`. |
+| **Must-Match** | **Per-IP Rate-Limiting Defaults** | `origin.rs::OriginMetrics` | `internal/server/server.go` | Separate manifest bucket (`1.5 req/s`, burst `4`) and configurable per-IP segment token bucket; returns `429 Too Many Requests` + `Retry-After: 10`. |
+| **Must-Match** | **HTTP `Range` Support** | `origin.rs::parse_byte_range` | `internal/server/server.go` (`http.ServeFile`) | `Accept-Ranges: bytes`, `206 Partial Content` + `Content-Range` for valid ranges, `416 Range Not Satisfiable` for invalid ranges on `.ts`/`.m4s`/`.mp4`. |
+| **Must-Match** | **FFmpeg Metadata Scrubbing** | `pipeline/ffmpeg.rs::common_hls_output_args` | `internal/rtmp/remuxer.go::BuildFFmpegArgs` | `-map_metadata -1 -fflags +bitexact -metadata service_provider= -metadata service_name=`. |
+| **Must-Match** | **RAM-Disk & Atomic `0o600` Key Storage** | `pipeline/mod.rs::write_secret_file` + `pipeline/ramdisk.rs` | `internal/hls/keyinfo.go` | `0o700` dir, `0o600` `.streampeer.key` / `.streampeer.keyinfo` (`URI="streampeer://local"`), `404` on dotfiles/traversal, zero-overwrite + wipe on stop. |
+| **Must-Match** | **RTMP Auto-Rearm** | `pipeline/ffmpeg.rs::spawn_rtmp_rearm_loop` | `internal/rtmp/remuxer.go::Remuxer.Run` | Automatically restarts FFmpeg `-listen 1` after OBS disconnects so broadcasters can reconnect without restarting the session or rotating invites. |
+| **Desktop-Only** | **Direct P2P Peer #0 (`streampeer-p2p-v1`)** | `p2p_seeder.rs` (`webrtc-rs`) | — | Native WebRTC seeder, tracker WebSocket announce/SDP sanitization, 16 KiB `reqId` LE DataChannel framing ([`p2p-protocol-vectors.json`](./p2p-protocol-vectors.json)). |
+| **Desktop-Only** | **`yt-dlp` Ingestion** | `pipeline/ytdlp.rs` | — | `dual-pipe`, `single-pipe`, and `direct-url` modes with URL validation, blocked-flag sanitization, and proxy forwarding. |
+| **Desktop-Only** | **Browser / Screen Capture (`/_screencast`)** | `origin.rs::ws_screencast_handler` + `pipeline/ffmpeg.rs` | — | Loopback-only, origin-checked, session-token-authenticated WebSocket ingest piping `getDisplayMedia` WebM/H.264 into FFmpeg. |
+| **Desktop-Only** | **Built-In VPN & Fail-Closed Killswitch** | `vpn/` (`wireguard.rs`, `openvpn.rs`, `proxy.rs`) + `session.rs` | — | App-scoped WireGuard (`spwg0`), OpenVPN (`tun_sp0`), SOCKS5/HTTP CONNECT proxy, `/dev/shm` / macOS RAM disk, pre-flight `require_vpn`, and automatic session teardown. |
+| **Desktop-Only** | **Opt-In Update Check & Tauri GUI** | `updater.rs`, `lib.rs`, `desktop/src/` | — | HTTPS GitHub Releases `latest.json` version check, Tauri WebView live preview (`tauri://localhost` RL/metric exemption), and integrated IPC terminal. |
+| **Headless-Only** | **Docker / Gluetun VPN Container Stack** | — | `host/compose.yaml`, `host/Dockerfile` | Runs `streampeer-host` inside `network_mode: "service:gluetun"` with read-only rootfs, `/dev/shm/streampeer` `tmpfs`, and Gluetun firewall killswitch. |
+| **Headless-Only** | **`zrok` Egress Mode** | — | `host/entrypoint.sh` (`EGRESS_MODE=zrok`) | Headless `zrok share public` alongside `quicktunnel` and `custom`. |
+| **Headless-Only** | **Multi-Arch GHCR Image Publishing** | — | `.github/workflows/` + `host/Dockerfile` | Automated `linux/amd64` and `linux/arm64` container builds published to GHCR. |
+| **Headless-Only** | **Headless CLI / systemd Operation** | — | `host/cmd/streampeer-host`, `host/internal/config/` | CLI flags + env vars (`STREAM_PASSWORD`, `AUTO_GENERATE_PASSWORD`, `TRUSTED_PROXIES`, etc.) for unattended server/container deployments. |

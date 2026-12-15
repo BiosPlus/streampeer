@@ -423,6 +423,49 @@ mod tests {
             .windows(2)
             .any(|w| w == ["-metadata", "service_provider="]));
         assert!(args.windows(2).any(|w| w == ["-metadata", "service_name="]));
+        assert!(args.windows(2).any(|w| w == ["-f", "hls"]));
+        assert!(args.windows(2).any(|w| w == ["-hls_time", "4"]));
+        assert!(args.windows(2).any(|w| w == ["-hls_list_size", "12"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["-hls_flags", "delete_segments+independent_segments"]));
+        assert!(args.windows(2).any(|w| w
+            == [
+                "-hls_key_info_file",
+                "/dev/shm/test-hls/.streampeer.keyinfo"
+            ]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["-hls_segment_filename", "/dev/shm/test-hls/seg_%05d.ts"]));
+        assert_eq!(args.last().unwrap(), "/dev/shm/test-hls/stream.m3u8");
+    }
+
+    #[test]
+    fn ffmpeg_encode_args_emit_copy_or_low_latency_h264_aac() {
+        let mut copy_args = Vec::new();
+        append_ffmpeg_encode_args(&mut copy_args, YtdlpBitrate::Copy, 10);
+        assert_eq!(copy_args, vec!["-c", "copy"]);
+
+        let mut enc_10s = Vec::new();
+        append_ffmpeg_encode_args(&mut enc_10s, YtdlpBitrate::B5000k, 10);
+        assert!(enc_10s.windows(2).any(|w| w == ["-c:v", "libx264"]));
+        assert!(enc_10s.windows(2).any(|w| w == ["-preset", "veryfast"]));
+        assert!(enc_10s.windows(2).any(|w| w == ["-tune", "zerolatency"]));
+        assert!(enc_10s.windows(2).any(|w| w == ["-b:v", "5000k"]));
+        assert!(enc_10s.windows(2).any(|w| w == ["-maxrate", "5000k"]));
+        assert!(enc_10s.windows(2).any(|w| w == ["-bufsize", "10000k"]));
+        assert!(enc_10s
+            .windows(2)
+            .any(|w| w == ["-force_key_frames", "expr:gte(t,n_forced*5)"]));
+        assert!(enc_10s.windows(2).any(|w| w == ["-c:a", "aac"]));
+        assert!(enc_10s.windows(2).any(|w| w == ["-b:a", "128k"]));
+
+        // Minimum keyframe interval clamps to 2s for short segment_time
+        let mut enc_2s = Vec::new();
+        append_ffmpeg_encode_args(&mut enc_2s, YtdlpBitrate::B1000k, 2);
+        assert!(enc_2s
+            .windows(2)
+            .any(|w| w == ["-force_key_frames", "expr:gte(t,n_forced*2)"]));
     }
 
     #[cfg(unix)]

@@ -871,4 +871,48 @@ mod tests {
         assert!(serde_json::from_str::<VpnState>("\"pending\"").is_err());
         assert!(serde_json::from_str::<ProxyProtocol>("\"socks4\"").is_err());
     }
+
+    #[tokio::test]
+    async fn connect_vpn_disabled_mode_returns_disabled_error() {
+        let (log_tx, _log_rx) = mpsc::unbounded_channel();
+        let (ks_tx, _ks_rx) = oneshot::channel();
+        let cfg = VpnConnectConfig {
+            mode: VpnMode::Disabled,
+            killswitch: true,
+            config_text: None,
+            username: None,
+            password: None,
+            proxy_protocol: None,
+            proxy_host: None,
+            proxy_port: None,
+        };
+        let res = connect_vpn(&cfg, log_tx, ks_tx).await;
+        assert!(matches!(res, Err(VpnError::DisabledMode)));
+    }
+
+    #[test]
+    fn proxy_settings_url_formatting_and_redaction() {
+        let socks_auth = ProxySettings {
+            protocol: ProxyProtocol::Socks5,
+            host: "127.0.0.1".into(),
+            port: 1080,
+            username: Some("alice".into()),
+            password: Some("s3cr3t".into()),
+        };
+        assert_eq!(
+            socks_auth.to_secret_url(),
+            "socks5h://alice:s3cr3t@127.0.0.1:1080"
+        );
+        assert_eq!(socks_auth.redacted_display(), "socks5://127.0.0.1:1080");
+
+        let http_no_auth = ProxySettings {
+            protocol: ProxyProtocol::Http,
+            host: "proxy.local".into(),
+            port: 8080,
+            username: None,
+            password: None,
+        };
+        assert_eq!(http_no_auth.to_secret_url(), "http://proxy.local:8080");
+        assert_eq!(http_no_auth.redacted_display(), "http://proxy.local:8080");
+    }
 }

@@ -131,3 +131,31 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running StreamPeer desktop broadcaster");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vpn::{VpnMode, VpnState};
+
+    #[test]
+    fn generate_passphrase_produces_24_alphanumeric_chars() {
+        let p1 = generate_passphrase();
+        let p2 = generate_passphrase();
+        assert_eq!(p1.len(), 24);
+        assert_eq!(p2.len(), 24);
+        assert_ne!(p1, p2);
+        assert!(p1.chars().all(|c| c.is_ascii_alphanumeric()));
+    }
+
+    #[tokio::test]
+    async fn app_state_defaults_to_disconnected_and_idle() {
+        let state = AppState::new();
+        assert!(get_preview_key_b64(&state).await.is_none());
+        let stats = get_broadcaster_stats(&state).await;
+        assert!(!stats.running);
+        let vpn = state.vpn_status.lock().await.clone();
+        assert_eq!(vpn.mode, VpnMode::Disabled);
+        assert_eq!(vpn.state, VpnState::Disconnected);
+        assert!(!vpn.killswitch);
+    }
+}
