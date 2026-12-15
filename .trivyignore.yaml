@@ -1,0 +1,76 @@
+# Trivy ignore policy for streampeer-host container scans.
+# Scoped strictly to upstream server/library CVEs bundled inside the prebuilt
+# third-party openziti/zrok2:2.0.12 binary (used only as an optional CLI tunnel
+# client in EGRESS_MODE=zrok). Alpine OS packages, streampeer-host, and
+# cloudflared are never ignored. Revisit on each openziti/zrok2 release.
+vulnerabilities:
+  # github.com/wneessen/go-mail (controller/email feature unused by zrok CLI)
+  - id: CVE-2025-59937
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream dependency in prebuilt openziti/zrok2:2.0.12 binary (SMTP mailer unused in CLI mode).
+  # github.com/go-jose/go-jose/v4 v4.1.5
+  - id: CVE-2026-116587
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream dependency in prebuilt openziti/zrok2:2.0.12 binary; awaiting upstream zrok2 release.
+  # github.com/klauspost/compress v1.20.1
+  - id: CVE-2026-116591
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream dependency in prebuilt openziti/zrok2:2.0.12 binary; awaiting upstream zrok2 release.
+  # github.com/russellhaering/goxmldsig v1.5.0 (SAML/XML unused by zrok CLI)
+  - id: CVE-2026-33487
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream dependency in prebuilt openziti/zrok2:2.0.12 binary (XML signature unused in CLI mode).
+  # github.com/rabbitmq/amqp091-go (controller message bus unused by zrok CLI)
+  - id: CVE-2026-77403
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream AMQP dependency in prebuilt openziti/zrok2:2.0.12 binary (unused in CLI mode).
+  - id: CVE-2026-77404
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream AMQP dependency in prebuilt openziti/zrok2:2.0.12 binary (unused in CLI mode).
+  - id: CVE-2026-77405
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream AMQP dependency in prebuilt openziti/zrok2:2.0.12 binary (unused in CLI mode).
+  - id: CVE-2026-77406
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream AMQP dependency in prebuilt openziti/zrok2:2.0.12 binary (unused in CLI mode).
+  - id: CVE-2026-77407
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream AMQP dependency in prebuilt openziti/zrok2:2.0.12 binary (unused in CLI mode).
+  - id: CVE-2026-77408
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream AMQP dependency in prebuilt openziti/zrok2:2.0.12 binary (unused in CLI mode).
+  - id: CVE-2026-77410
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream AMQP dependency in prebuilt openziti/zrok2:2.0.12 binary (unused in CLI mode).
+  - id: CVE-2026-77411
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream AMQP dependency in prebuilt openziti/zrok2:2.0.12 binary (unused in CLI mode).
+  - id: CVE-2026-77412
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream AMQP dependency in prebuilt openziti/zrok2:2.0.12 binary (unused in CLI mode).
+  - id: CVE-2026-79921
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream AMQP dependency in prebuilt openziti/zrok2:2.0.12 binary (unused in CLI mode).
+  # golang.org/x/net v0.59.0
+  - id: CVE-2026-78661
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream dependency in prebuilt openziti/zrok2:2.0.12 binary; awaiting upstream zrok2 release.
+  - id: CVE-2026-78669
+    paths:
+      - usr/local/bin/zrok
+    statement: Upstream dependency in prebuilt openziti/zrok2:2.0.12 binary; awaiting upstream zrok2 release.

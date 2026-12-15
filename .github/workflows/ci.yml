@@ -86,7 +86,7 @@ jobs:
   web-e2e:
     name: Web E2E HLS Smoke Test
     needs: [web-ci]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 15
     defaults:
       run:
@@ -119,7 +119,7 @@ jobs:
   desktop-ci:
     name: Desktop Lint, Typecheck, Build & Test
     needs: [go-test, web-ci]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 25
     steps:
       - name: Checkout repository
@@ -188,7 +188,7 @@ jobs:
   shell-and-docker:
     name: ShellCheck & Host Docker Build
     needs: [go-test]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 15
     steps:
       - name: Checkout repository

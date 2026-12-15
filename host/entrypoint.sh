@@ -29,9 +29,9 @@ trap cleanup SIGINT SIGTERM EXIT
 # the root filesystem is mounted read-only (e.g., compose read_only: true).
 ensure_writable_home() {
   local base_home="${HOME:-/home/streampeer}"
-  if ! mkdir -p "${base_home}/.zrok" 2>/dev/null || [[ ! -w "${base_home}/.zrok" ]]; then
+  if ! mkdir -p "${base_home}/.zrok" "${base_home}/.zrok2" 2>/dev/null || [[ ! -w "${base_home}/.zrok" || ! -w "${base_home}/.zrok2" ]]; then
     base_home="/tmp/streampeer-home"
-    mkdir -p "${base_home}/.zrok"
+    mkdir -p "${base_home}/.zrok" "${base_home}/.zrok2"
   fi
   export HOME="${base_home}"
 
@@ -45,6 +45,11 @@ ensure_writable_home() {
   if [[ -n "${ZROK_ROOT:-}" ]]; then
     if ! mkdir -p "${ZROK_ROOT}" 2>/dev/null || [[ ! -w "${ZROK_ROOT}" ]]; then
       export ZROK_ROOT="${HOME}/.zrok"
+    fi
+  fi
+  if [[ -n "${ZROK2_ROOT:-}" ]]; then
+    if ! mkdir -p "${ZROK2_ROOT}" 2>/dev/null || [[ ! -w "${ZROK2_ROOT}" ]]; then
+      export ZROK2_ROOT="${HOME}/.zrok2"
     fi
   fi
 }
@@ -91,7 +96,7 @@ case "${EGRESS_MODE}" in
     ;;
 
   zrok)
-    zrok_dir="${ZROK_ROOT:-${HOME}/.zrok}"
+    zrok_dir="${ZROK2_ROOT:-${ZROK_ROOT:-${HOME}/.zrok2}}"
     mkdir -p "${zrok_dir}"
     if [[ -n "${ZROK_ENABLE_TOKEN:-}" ]]; then
       if [[ ! -f "${zrok_dir}/environment.json" ]]; then

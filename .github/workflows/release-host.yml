@@ -27,7 +27,7 @@ concurrency:
 jobs:
   build-scan-publish:
     name: Build, Scan & Publish Host Image
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 25
     steps:
       - name: Checkout repository
@@ -87,6 +87,7 @@ jobs:
           exit-code: '1'
           ignore-unfixed: true
           severity: HIGH,CRITICAL
+          trivyignores: .trivyignore.yaml
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

@@ -14,9 +14,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
     -o /out/streampeer-host ./cmd/streampeer-host
 
 FROM cloudflare/cloudflared:latest@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254 AS cloudflared
-FROM openziti/zrok:latest@sha256:c547edf24d5fcd0a48b001b7015a0338563f1a7d2d375d57625f93b3a6c51c91 AS zrok
+FROM openziti/zrok2:2.0.12@sha256:5e23456fd036b06a4bed8911cdbfb48b33dbe2537e1b8d2f1c5bd38160a66125 AS zrok
 
-FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 RUN apk add --no-cache \
     bash \
     ca-certificates \
@@ -25,12 +25,12 @@ RUN apk add --no-cache \
 
 RUN addgroup -g 10001 -S streampeer \
     && adduser -u 10001 -S -G streampeer -h /home/streampeer streampeer \
-    && mkdir -p /home/streampeer/.zrok /dev/shm/streampeer \
+    && mkdir -p /home/streampeer/.zrok /home/streampeer/.zrok2 /dev/shm/streampeer \
     && chown -R 10001:10001 /home/streampeer /dev/shm/streampeer
 
 COPY --from=builder /out/streampeer-host /usr/local/bin/streampeer-host
 COPY --from=cloudflared /usr/local/bin/cloudflared /usr/local/bin/cloudflared
-COPY --from=zrok /usr/local/bin/zrok /usr/local/bin/zrok
+COPY --from=zrok /usr/local/bin/zrok2 /usr/local/bin/zrok
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 0755 /usr/local/bin/entrypoint.sh
 

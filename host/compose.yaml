@@ -69,4 +69,5 @@ services:
       - /dev/shm/streampeer:rw,noexec,nosuid,size=256m,mode=0700,uid=10001,gid=10001
       - /tmp:rw,noexec,nosuid,size=32m,mode=1777,uid=10001,gid=10001
       - /home/streampeer/.zrok:rw,noexec,nosuid,size=16m,mode=0700,uid=10001,gid=10001
+      - /home/streampeer/.zrok2:rw,noexec,nosuid,size=16m,mode=0700,uid=10001,gid=10001
     restart: unless-stopped

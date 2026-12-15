@@ -59,7 +59,8 @@ jobs:
           tool: cargo-audit
 
       - name: Run cargo audit
-        run: cargo audit --file desktop/src-tauri/Cargo.lock
+        working-directory: desktop/src-tauri
+        run: cargo audit
 
   govulncheck:
     name: Go Vulnerability Check (host)
@@ -86,7 +87,7 @@ jobs:
 
   trivy-docker:
     name: Trivy Container Scan (host/Dockerfile)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 15
     permissions:
       contents: read
@@ -105,10 +106,13 @@ jobs:
           exit-code: '1'
           ignore-unfixed: true
           severity: HIGH,CRITICAL
+          trivyignores: .trivyignore.yaml
 
   codeql:
     name: CodeQL Analysis
-    runs-on: ubuntu-latest
+    # GitHub Code Scanning requires a public repository or GitHub Advanced Security.
+    if: github.event.repository.private == false
+    runs-on: ubuntu-slim
     timeout-minutes: 20
     permissions:
       actions: read
