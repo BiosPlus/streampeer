@@ -7,7 +7,7 @@ use std::{
 use regex::Regex;
 use serde::Serialize;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     process::{Child, Command},
     sync::mpsc,
@@ -564,6 +564,7 @@ fn build_dual_audio_format(opts: &YtdlpOptions) -> String {
 
 fn append_ytdlp_common_args(args: &mut Vec<String>, opts: &YtdlpOptions) {
     args.extend([
+        "--no-playlist".into(),
         "--no-part".into(),
         "--no-progress".into(),
         "--no-warnings".into(),
@@ -579,6 +580,121 @@ fn append_ytdlp_common_args(args: &mut Vec<String>, opts: &YtdlpOptions) {
     if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         args.extend(split_shell_args(extra));
     }
+}
+
+/// Checks whether a `yt-dlp -J` JSON payload contains both video-only and audio-only
+/// DASH formats (meaning dual-pipe can stream separate `bv*` + `ba` tracks).
+fn info_json_has_separate_streams(info: &serde_json::Value) -> bool {
+    info.get("formats")
+        .and_then(|f| f.as_array())
+        .map(|formats| {
+            let has_video_only = formats.iter().any(|fmt| {
+                let vc = fmt.get("vcodec").and_then(|v| v.as_str()).unwrap_or("none");
+                let ac = fmt.get("acodec").and_then(|v| v.as_str()).unwrap_or("none");
+                vc != "none" && ac == "none"
+            });
+            let has_audio_only = formats.iter().any(|fmt| {
+                let vc = fmt.get("vcodec").and_then(|v| v.as_str()).unwrap_or("none");
+                let ac = fmt.get("acodec").and_then(|v| v.as_str()).unwrap_or("none");
+                vc == "none" && ac != "none"
+            });
+            has_video_only && has_audio_only
+        })
+        .unwrap_or(false)
+}
+
+/// Runs a single `yt-dlp -J` metadata extraction and writes the resulting JSON to the
+/// RAM-disk `hls_dir` so dual-pipe video & audio workers can reuse it via `--load-info-json`
+/// without hitting YouTube twice or triggering anti-bot rate limits.
+async fn extract_ytdlp_info_json(
+    opts: &YtdlpOptions,
+    hls_dir: &Path,
+    log_tx: &mpsc::UnboundedSender<LogEvent>,
+) -> Result<(PathBuf, bool), String> {
+    let mut args: Vec<String> = vec![
+        "-J".into(),
+        "--no-playlist".into(),
+        "--no-warnings".into(),
+    ];
+    if let Some(p) = opts.proxy_url.as_deref().filter(|s| !s.is_empty()) {
+        args.push("--proxy".into());
+        args.push(p.to_string());
+    }
+    if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        args.extend(split_shell_args(extra));
+    }
+    args.push(opts.url.clone());
+
+    let mut child = Command::new(resolve_binary("yt-dlp"))
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("failed to run yt-dlp: {e}"))?;
+
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "yt-dlp metadata stdout unavailable".to_string())?;
+    let stderr = child.stderr.take();
+
+    let log_tx_err = log_tx.clone();
+    let stderr_task = tokio::spawn(async move {
+        let mut last_error: Option<String> = None;
+        let mut all_lines = Vec::new();
+        if let Some(err) = stderr {
+            let mut lines = BufReader::new(err).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    let redacted = redact_log_urls(trimmed);
+                    let level = if trimmed.contains("ERROR") {
+                        last_error = Some(redacted.clone());
+                        "error"
+                    } else if trimmed.contains("WARNING") {
+                        "warn"
+                    } else {
+                        "info"
+                    };
+                    all_lines.push(redacted.clone());
+                    let _ = log_tx_err.send(LogEvent::now("yt-dlp", level, redacted));
+                }
+            }
+        }
+        last_error.unwrap_or_else(|| all_lines.join(" | "))
+    });
+
+    let mut stdout_buf = Vec::new();
+    stdout
+        .read_to_end(&mut stdout_buf)
+        .await
+        .map_err(|e| format!("failed reading yt-dlp metadata: {e}"))?;
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("failed waiting on yt-dlp metadata extraction: {e}"))?;
+    let err_summary = stderr_task.await.unwrap_or_default();
+
+    if !status.success() {
+        let detail = if err_summary.is_empty() {
+            format!("exited with {status}")
+        } else {
+            err_summary
+        };
+        return Err(format!("yt-dlp extraction failed: {detail}"));
+    }
+
+    let info_val: serde_json::Value = serde_json::from_slice(&stdout_buf)
+        .map_err(|e| format!("yt-dlp returned invalid metadata JSON: {e}"))?;
+    let has_separate = info_json_has_separate_streams(&info_val);
+
+    let info_path = hls_dir.join(".ytdlp-info.json");
+    std::fs::write(&info_path, &stdout_buf)
+        .map_err(|e| format!("write yt-dlp metadata to RAM disk: {e}"))?;
+
+    Ok((info_path, has_separate))
 }
 
 fn spawn_ytdlp_stderr_logger(
@@ -684,7 +800,17 @@ pub async fn spawn_ytdlp_pipeline(
                     redact_log_urls(&opts.url)
                 ),
             ));
-            let mut ytdlp_args = vec!["-f".into(), fmt, "-g".into()];
+            let mut ytdlp_args = vec![
+                "--no-playlist".into(),
+                "--no-warnings".into(),
+                "-f".into(),
+                fmt,
+                "-g".into(),
+            ];
+            if let Some(p) = opts.proxy_url.as_deref().filter(|s| !s.is_empty()) {
+                ytdlp_args.push("--proxy".into());
+                ytdlp_args.push(p.to_string());
+            }
             if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty())
             {
                 ytdlp_args.extend(split_shell_args(extra));
@@ -746,6 +872,93 @@ pub async fn spawn_ytdlp_pipeline(
             Ok((Vec::new(), ffmpeg_child))
         }
         "dual-pipe" => {
+            let _ = log_tx.send(LogEvent::now(
+                "yt-dlp",
+                "info",
+                format!(
+                    "Extracting metadata once for Dual-Pipe HD ({}, bitrate: {}) — {}…",
+                    opts.quality,
+                    opts.bitrate,
+                    redact_log_urls(&opts.url)
+                ),
+            ));
+
+            let (info_path, has_separate_streams) =
+                extract_ytdlp_info_json(opts, hls_dir, &log_tx).await?;
+            let info_path_str = info_path.display().to_string();
+
+            if !has_separate_streams {
+                let fmt = build_single_format(opts);
+                let _ = log_tx.send(LogEvent::now(
+                    "yt-dlp",
+                    "info",
+                    format!(
+                        "Source has no separate DASH audio/video tracks — using Single-Pipe (-f {fmt})."
+                    ),
+                ));
+                let mut ytdlp_args = vec![
+                    "--load-info-json".into(),
+                    info_path_str,
+                    "-f".into(),
+                    fmt,
+                ];
+                append_ytdlp_common_args(&mut ytdlp_args, opts);
+                ytdlp_args.extend(["-o".into(), "-".into()]);
+
+                let mut ytdlp_child = Command::new(resolve_binary("yt-dlp"))
+                    .args(&ytdlp_args)
+                    .current_dir(hls_dir)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .map_err(|e| format!("spawn yt-dlp: {e}"))?;
+
+                let mut ytdlp_stdout = ytdlp_child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| "yt-dlp stdout unavailable".to_string())?;
+                spawn_ytdlp_stderr_logger(&mut ytdlp_child, "yt-dlp", log_tx.clone());
+
+                let mut ff_args = vec![
+                    "-hide_banner".into(),
+                    "-loglevel".into(),
+                    "warning".into(),
+                    "-re".into(),
+                    "-i".into(),
+                    "pipe:0".into(),
+                ];
+                append_ffmpeg_encode_args(&mut ff_args, &opts.bitrate, segment_time);
+                ff_args.extend(common_hls_output_args(
+                    hls_dir,
+                    keyinfo_path,
+                    segment_time,
+                    list_size,
+                ));
+
+                let mut ffmpeg_child = Command::new(resolve_binary("ffmpeg"))
+                    .args(&ff_args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .map_err(|e| format!("spawn ffmpeg yt-dlp pipeline: {e}"))?;
+
+                let mut ffmpeg_stdin = ffmpeg_child
+                    .stdin
+                    .take()
+                    .ok_or_else(|| "ffmpeg stdin unavailable".to_string())?;
+                spawn_stderr_logger(&mut ffmpeg_child, log_tx);
+
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut ytdlp_stdout, &mut ffmpeg_stdin).await;
+                    let _ = ffmpeg_stdin.shutdown().await;
+                });
+
+                return Ok((vec![ytdlp_child], ffmpeg_child));
+            }
+
             let vid_fmt = build_dual_video_format(opts);
             let aud_fmt = build_dual_audio_format(opts);
 
@@ -753,10 +966,8 @@ pub async fn spawn_ytdlp_pipeline(
                 "yt-dlp",
                 "info",
                 format!(
-                    "Starting Dual-Pipe HD ({}, bitrate: {}) for {}…",
-                    opts.quality,
-                    opts.bitrate,
-                    redact_log_urls(&opts.url)
+                    "Metadata ready — starting Dual-Pipe HD ({}, bitrate: {}) from cached info JSON.",
+                    opts.quality, opts.bitrate
                 ),
             ));
 
@@ -774,13 +985,23 @@ pub async fn spawn_ytdlp_pipeline(
                 .local_addr()
                 .map_err(|e| format!("audio pipe local_addr: {e}"))?;
 
-            let mut vid_args = vec!["-f".into(), vid_fmt];
+            let mut vid_args = vec![
+                "--load-info-json".into(),
+                info_path_str.clone(),
+                "-f".into(),
+                vid_fmt,
+            ];
             append_ytdlp_common_args(&mut vid_args, opts);
-            vid_args.extend(["-o".into(), "-".into(), opts.url.clone()]);
+            vid_args.extend(["-o".into(), "-".into()]);
 
-            let mut aud_args = vec!["-f".into(), aud_fmt];
+            let mut aud_args = vec![
+                "--load-info-json".into(),
+                info_path_str,
+                "-f".into(),
+                aud_fmt,
+            ];
             append_ytdlp_common_args(&mut aud_args, opts);
-            aud_args.extend(["-o".into(), "-".into(), opts.url.clone()]);
+            aud_args.extend(["-o".into(), "-".into()]);
 
             let mut vid_child = Command::new(resolve_binary("yt-dlp"))
                 .args(&vid_args)
@@ -1274,5 +1495,30 @@ mod tests {
             "/Volumes/StreamPeerRAM/streampeer-desktop"
         )));
         assert!(!is_ram_backed_dir(Path::new("/tmp/streampeer-desktop")));
+    }
+
+    #[test]
+    fn info_json_detects_separate_dash_vs_muxed_streams() {
+        let dash = serde_json::json!({
+            "formats": [
+                { "format_id": "247", "vcodec": "vp9", "acodec": "none" },
+                { "format_id": "251", "vcodec": "none", "acodec": "opus" }
+            ]
+        });
+        assert!(info_json_has_separate_streams(&dash));
+
+        let muxed_only = serde_json::json!({
+            "formats": [
+                { "format_id": "720p", "vcodec": "avc1", "acodec": "mp4a" }
+            ]
+        });
+        assert!(!info_json_has_separate_streams(&muxed_only));
+
+        let video_only = serde_json::json!({
+            "formats": [
+                { "format_id": "247", "vcodec": "vp9", "acodec": "none" }
+            ]
+        });
+        assert!(!info_json_has_separate_streams(&video_only));
     }
 }

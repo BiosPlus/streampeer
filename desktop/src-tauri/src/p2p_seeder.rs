@@ -564,14 +564,16 @@ where
         .await
         .map_err(|e| format!("ws send: {e}"))?;
 
-    let _ = shared.log_tx.send(LogEvent::now(
-        "host",
-        "info",
-        format!(
-            "[P2P Peer #0] Announced {} WebRTC offer(s) to {tracker_url}",
-            offers_json.len()
-        ),
-    ));
+    if !offers_json.is_empty() {
+        let _ = shared.log_tx.send(LogEvent::now(
+            "host",
+            "info",
+            format!(
+                "[P2P Peer #0] Announced {} WebRTC offer(s) to {tracker_url}",
+                offers_json.len()
+            ),
+        ));
+    }
 
     Ok(())
 }

@@ -4,7 +4,22 @@ pub mod p2p_seeder;
 pub mod pipeline;
 pub mod vpn;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
+
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionEndedEvent {
+    pub reason: String,
+    pub is_error: bool,
+}
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use serde::{Deserialize, Serialize};
@@ -98,9 +113,30 @@ struct ManagedChild {
 
 impl ManagedChild {
     fn spawn(
+        child: Child,
+        source: &'static str,
+        log_tx: mpsc::UnboundedSender<LogEvent>,
+    ) -> Self {
+        Self::spawn_inner(child, source, log_tx, None)
+    }
+
+    fn spawn_with_on_exit<F>(
+        child: Child,
+        source: &'static str,
+        log_tx: mpsc::UnboundedSender<LogEvent>,
+        on_exit: F,
+    ) -> Self
+    where
+        F: FnOnce(String, bool) + Send + 'static,
+    {
+        Self::spawn_inner(child, source, log_tx, Some(Box::new(on_exit)))
+    }
+
+    fn spawn_inner(
         mut child: Child,
         source: &'static str,
         log_tx: mpsc::UnboundedSender<LogEvent>,
+        on_exit: Option<Box<dyn FnOnce(String, bool) + Send>>,
     ) -> Self {
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let handle = tokio::spawn(async move {
@@ -110,22 +146,22 @@ impl ManagedChild {
                     let _ = child.wait().await;
                 }
                 res = child.wait() => {
-                    match res {
+                    let (reason, is_error) = match res {
                         Ok(status) => {
-                            let level = if status.success() { "info" } else { "error" };
-                            let _ = log_tx.send(LogEvent::now(
-                                source,
-                                level,
-                                format!("{source} exited ({status})."),
-                            ));
+                            let is_err = !status.success();
+                            let level = if is_err { "error" } else { "info" };
+                            let msg = format!("{source} exited ({status}).");
+                            let _ = log_tx.send(LogEvent::now(source, level, msg.clone()));
+                            (msg, is_err)
                         }
                         Err(e) => {
-                            let _ = log_tx.send(LogEvent::now(
-                                source,
-                                "error",
-                                format!("Failed waiting on {source}: {e}"),
-                            ));
+                            let msg = format!("Failed waiting on {source}: {e}");
+                            let _ = log_tx.send(LogEvent::now(source, "error", msg.clone()));
+                            (msg, true)
                         }
+                    };
+                    if let Some(cb) = on_exit {
+                        cb(reason, is_error);
                     }
                 }
             }
@@ -167,6 +203,7 @@ impl Drop for RamDiskGuard {
 }
 
 struct ActiveSession {
+    id: u64,
     info: SessionInfo,
     hls_dir: PathBuf,
     ram_disk_device: Option<String>,
@@ -537,19 +574,6 @@ async fn start_broadcast(
 
     let metrics = Arc::clone(&origin.metrics);
 
-    let p2p_seeder = if config.egress_mode == "p2p" {
-        Some(Arc::new(start_p2p_seeder(
-            keys.swarm_id.clone(),
-            hls_dir.clone(),
-            signing_key_for_p2p,
-            Arc::clone(&metrics),
-            vpn_routing.clone(),
-            log_tx.clone(),
-        )))
-    } else {
-        None
-    };
-
     // Build RTMP ingest URL with optional username/password credentials
     let rtmp_auth = match (
         config.rtmp_username.as_deref().map(str::trim).filter(|s| !s.is_empty()),
@@ -567,101 +591,194 @@ async fn start_broadcast(
 
     let seg_time = config.hls_segment_time.max(2);
     let list_size = config.hls_list_size.max(4);
+    let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
 
-    let (ytdlp_children, ffmpeg_child) = match config.source_mode.as_str() {
-        "screencast" => {
-            let (child, tx) = spawn_screencast_ffmpeg(
+    let make_ffmpeg_exit_handler = |app_handle: AppHandle, sid: u64| {
+        move |reason: String, is_error: bool| {
+            tokio::spawn(async move {
+                // Brief grace period so trailing yt-dlp/ffmpeg stderr lines flush to the log task.
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                let state = app_handle.state::<AppState>();
+                let taken = {
+                    let mut guard = state.session.lock().await;
+                    if guard.as_ref().map(|s| s.id) == Some(sid) {
+                        guard.take()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(sess) = taken {
+                    sess.stop().await;
+                    let level = if is_error { "error" } else { "info" };
+                    let _ = app_handle.emit(
+                        "streampeer://log",
+                        LogEvent::now(
+                            "host",
+                            level,
+                            format!("Broadcast ended automatically ({reason}) — RAM disk wiped."),
+                        ),
+                    );
+                    let _ = app_handle.emit("streampeer://stats", BroadcasterStats::default());
+                    let _ = app_handle.emit(
+                        "streampeer://session-ended",
+                        SessionEndedEvent { reason, is_error },
+                    );
+                }
+            });
+        }
+    };
+
+    let pipeline_result: Result<(Vec<ManagedChild>, Option<ManagedChild>), String> =
+        match config.source_mode.as_str() {
+            "screencast" => match spawn_screencast_ffmpeg(
                 &hls_dir,
                 &keyinfo_path,
                 seg_time,
                 list_size,
                 log_tx.clone(),
-            )?;
-            *origin.screencast_tx.lock().unwrap() = Some(tx);
-            let _ = log_tx.send(LogEvent::now(
-                "screencast",
-                "info",
-                "Screencast WebSocket pipe ready — select a screen/window to begin streaming.",
-            ));
-            (
-                Vec::new(),
-                Some(ManagedChild::spawn(child, "ffmpeg", log_tx.clone())),
-            )
-        }
-        "ytdlp" => {
-            let url = config
-                .ytdlp_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "yt-dlp URL is required in yt-dlp mode.".to_string())?;
-            let yt_opts = YtdlpOptions {
-                url: url.to_string(),
-                start_time: config.ytdlp_start_time.clone(),
-                quality: config
-                    .ytdlp_quality
-                    .clone()
-                    .unwrap_or_else(|| "720p".to_string()),
-                custom_format: config.ytdlp_custom_format.clone(),
-                pipe_mode: config
-                    .ytdlp_pipe_mode
-                    .clone()
-                    .unwrap_or_else(|| "dual-pipe".to_string()),
-                bitrate: config
-                    .ytdlp_bitrate
-                    .clone()
-                    .unwrap_or_else(|| "2000k".to_string()),
-                extra_args: config.ytdlp_extra_args.clone(),
-                proxy_url: proxy_secret_url.clone(),
-            };
-            let (yt_children, ff_child) = spawn_ytdlp_pipeline(
-                &yt_opts,
-                &hls_dir,
-                &keyinfo_path,
-                seg_time,
-                list_size,
-                log_tx.clone(),
-            )
-            .await?;
-            let _ = log_tx.send(LogEvent::now(
-                "ffmpeg",
-                "info",
-                format!(
-                    "Piping yt-dlp ({}, {}, {}) into encrypted RAM-disk HLS.",
-                    yt_opts.pipe_mode, yt_opts.quality, yt_opts.bitrate
-                ),
-            ));
-            let managed_yt = yt_children
-                .into_iter()
-                .map(|c| ManagedChild::spawn(c, "yt-dlp", log_tx.clone()))
-                .collect();
-            (
-                managed_yt,
-                Some(ManagedChild::spawn(ff_child, "ffmpeg", log_tx.clone())),
-            )
-        }
-        _ => {
-            let child = spawn_rtmp_ffmpeg(
+            ) {
+                Ok((child, tx)) => {
+                    *origin.screencast_tx.lock().unwrap() = Some(tx);
+                    let _ = log_tx.send(LogEvent::now(
+                        "screencast",
+                        "info",
+                        "Screencast WebSocket pipe ready — select a screen/window to begin streaming.",
+                    ));
+                    Ok((
+                        Vec::new(),
+                        Some(ManagedChild::spawn_with_on_exit(
+                            child,
+                            "ffmpeg",
+                            log_tx.clone(),
+                            make_ffmpeg_exit_handler(app.clone(), session_id),
+                        )),
+                    ))
+                }
+                Err(e) => Err(e),
+            },
+            "ytdlp" => {
+                let url_res = config
+                    .ytdlp_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "yt-dlp URL is required in yt-dlp mode.".to_string());
+                match url_res {
+                    Ok(url) => {
+                        let yt_opts = YtdlpOptions {
+                            url: url.to_string(),
+                            start_time: config.ytdlp_start_time.clone(),
+                            quality: config
+                                .ytdlp_quality
+                                .clone()
+                                .unwrap_or_else(|| "720p".to_string()),
+                            custom_format: config.ytdlp_custom_format.clone(),
+                            pipe_mode: config
+                                .ytdlp_pipe_mode
+                                .clone()
+                                .unwrap_or_else(|| "dual-pipe".to_string()),
+                            bitrate: config
+                                .ytdlp_bitrate
+                                .clone()
+                                .unwrap_or_else(|| "2000k".to_string()),
+                            extra_args: config.ytdlp_extra_args.clone(),
+                            proxy_url: proxy_secret_url.clone(),
+                        };
+                        match spawn_ytdlp_pipeline(
+                            &yt_opts,
+                            &hls_dir,
+                            &keyinfo_path,
+                            seg_time,
+                            list_size,
+                            log_tx.clone(),
+                        )
+                        .await
+                        {
+                            Ok((yt_children, ff_child)) => {
+                                let _ = log_tx.send(LogEvent::now(
+                                    "ffmpeg",
+                                    "info",
+                                    format!(
+                                        "Piping yt-dlp ({}, {}, {}) into encrypted RAM-disk HLS.",
+                                        yt_opts.pipe_mode, yt_opts.quality, yt_opts.bitrate
+                                    ),
+                                ));
+                                let managed_yt = yt_children
+                                    .into_iter()
+                                    .map(|c| ManagedChild::spawn(c, "yt-dlp", log_tx.clone()))
+                                    .collect();
+                                Ok((
+                                    managed_yt,
+                                    Some(ManagedChild::spawn_with_on_exit(
+                                        ff_child,
+                                        "ffmpeg",
+                                        log_tx.clone(),
+                                        make_ffmpeg_exit_handler(app.clone(), session_id),
+                                    )),
+                                ))
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            _ => match spawn_rtmp_ffmpeg(
                 &rtmp_listen_url,
                 &hls_dir,
                 &keyinfo_path,
                 seg_time,
                 list_size,
                 log_tx.clone(),
-            )?;
-            let _ = log_tx.send(LogEvent::now(
-                "host",
-                "info",
-                format!(
-                    "Listening for OBS / FFmpeg RTMP push on {}",
-                    redact_secret_url(&rtmp_ingest_url)
-                ),
-            ));
-            (
-                Vec::new(),
-                Some(ManagedChild::spawn(child, "ffmpeg", log_tx.clone())),
-            )
+            ) {
+                Ok(child) => {
+                    let _ = log_tx.send(LogEvent::now(
+                        "host",
+                        "info",
+                        format!(
+                            "Listening for OBS / FFmpeg RTMP push on {}",
+                            redact_secret_url(&rtmp_ingest_url)
+                        ),
+                    ));
+                    Ok((
+                        Vec::new(),
+                        Some(ManagedChild::spawn_with_on_exit(
+                            child,
+                            "ffmpeg",
+                            log_tx.clone(),
+                            make_ffmpeg_exit_handler(app.clone(), session_id),
+                        )),
+                    ))
+                }
+                Err(e) => Err(e),
+            },
+        };
+
+    let (ytdlp_children, ffmpeg_child) = match pipeline_result {
+        Ok(pair) => pair,
+        Err(err) => {
+            let _ = origin.shutdown_tx.send(());
+            if let Some(mut cf) = tunnel_child {
+                let _ = cf.kill().await;
+                let _ = cf.wait().await;
+            }
+            cleanup_hls_dir(&hls_dir);
+            log_task.abort();
+            return Err(err);
         }
+    };
+
+    let p2p_seeder = if config.egress_mode == "p2p" {
+        Some(Arc::new(start_p2p_seeder(
+            keys.swarm_id.clone(),
+            hls_dir.clone(),
+            signing_key_for_p2p,
+            Arc::clone(&metrics),
+            vpn_routing.clone(),
+            log_tx.clone(),
+        )))
+    } else {
+        None
     };
 
     let viewer_base = config.viewer_base_url.trim().trim_end_matches('/');
@@ -710,6 +827,7 @@ async fn start_broadcast(
     let tunnel_child = tunnel_child.map(|c| ManagedChild::spawn(c, "cloudflared", log_tx.clone()));
 
     *state.session.lock().await = Some(ActiveSession {
+        id: session_id,
         info: info.clone(),
         hls_dir,
         ram_disk_device: ram_disk_guard.take(),

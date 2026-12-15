@@ -134,6 +134,17 @@ function getErrorGuidance(rawMessage: string): ErrorGuidance {
         "Another broadcaster or service is bound to this port. Stop the other process or change the HTTP/RTMP port in the Network & Limits tab.",
     };
   }
+  if (
+    lower.includes("not a bot") ||
+    lower.includes("sign in to confirm") ||
+    lower.includes("cookies-from-browser")
+  ) {
+    return {
+      title: "YouTube blocked this request with a bot check.",
+      advice:
+        "Add `--cookies-from-browser firefox` (or `chrome` / `brave` / `chromium`) in Extra yt-dlp Flags in the Broadcast Source tab, or switch VPN exit servers.",
+    };
+  }
   if (lower.includes("yt-dlp") || lower.includes("sign in") || lower.includes("video unavailable")) {
     return {
       title: "yt-dlp could not open that media URL.",
@@ -721,6 +732,7 @@ export function App() {
     let unlistenLog: UnlistenFn | null = null;
     let unlistenStats: UnlistenFn | null = null;
     let unlistenVpn: UnlistenFn | null = null;
+    let unlistenSessionEnded: UnlistenFn | null = null;
     let cancelled = false;
 
     if (isTauriRuntime()) {
@@ -770,6 +782,22 @@ export function App() {
         if (cancelled) fn();
         else unlistenStats = fn;
       });
+
+      void listen<{ reason: string; isError: boolean }>(
+        "streampeer://session-ended",
+        (event) => {
+          if (cancelled) return;
+          setSession(null);
+          setStats(INITIAL_STATS);
+          stopScreencastPipe();
+          if (event.payload.isError) {
+            setErrorBanner(`Broadcast stopped: ${event.payload.reason}`);
+          }
+        }
+      ).then((fn) => {
+        if (cancelled) fn();
+        else unlistenSessionEnded = fn;
+      });
     }
 
     return () => {
@@ -777,6 +805,7 @@ export function App() {
       unlistenLog?.();
       unlistenStats?.();
       unlistenVpn?.();
+      unlistenSessionEnded?.();
       stopScreencastPipe();
       releaseMediaStream();
     };
