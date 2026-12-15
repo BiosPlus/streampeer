@@ -10,12 +10,10 @@ depends=(
   'webkit2gtk-4.1'
   'gtk3'
   'ffmpeg'
-  'yt-dlp'
-  'cloudflared'
-  'gst-plugins-bad'
-  'libnice'
 )
 optdepends=(
+  'cloudflared: Built-in Cloudflare Quick Tunnel egress support'
+  'yt-dlp: Direct URL / YouTube / Twitch media link broadcasting'
   'openvpn: Built-in OpenVPN tunnel and killswitch support'
   'wireguard-tools: Built-in WireGuard tunnel and killswitch support'
 )
