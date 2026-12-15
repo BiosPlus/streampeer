@@ -41,7 +41,7 @@ jobs:
 
   cargo-audit:
     name: Cargo Audit (desktop/src-tauri)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions:
       contents: read
     steps:
