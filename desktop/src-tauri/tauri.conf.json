@@ -27,6 +27,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "publisher": "BiosPlus",
     "homepage": "https://github.com/BiosPlus/streampeer",
     "license": "MIT",
@@ -88,6 +89,13 @@
         ],
         "desktopTemplate": "linux/streampeer.desktop.hbs"
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/BiosPlus/streampeer/releases/latest/download/latest.json"
+      ]
     }
   }
 }

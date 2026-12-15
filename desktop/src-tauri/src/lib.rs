@@ -2,6 +2,7 @@ pub mod crypto;
 pub mod origin;
 pub mod p2p_seeder;
 pub mod pipeline;
+pub mod updater;
 pub mod vpn;
 
 use std::{
@@ -1201,7 +1202,8 @@ pub fn run() {
             run_terminal_command,
             connect_vpn,
             disconnect_vpn,
-            get_vpn_status
+            get_vpn_status,
+            updater::check_for_updates
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

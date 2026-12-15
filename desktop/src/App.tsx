@@ -4,16 +4,20 @@ import {
   useRef,
   useState,
 } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   Activity,
   AlertCircle,
+  ArrowUpCircle,
   BarChart3,
   Check,
   CheckCircle2,
   Clock,
   Copy,
+  Download,
+  ExternalLink,
   Loader2,
   Play,
   Radio,
@@ -45,6 +49,8 @@ import type {
   SessionInfo,
   SourceMode,
   TabId,
+  UpdateCheckResult,
+  UpdateCheckState,
   VpnConnectConfig,
   VpnStatus,
   YtdlpBitrate,
@@ -214,6 +220,11 @@ export function App() {
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [tunnelCooldownSec, setTunnelCooldownSec] = useState(0);
   const [previewEnabled, setPreviewEnabled] = useState(true);
+  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [updateState, setUpdateState] = useState<UpdateCheckState>("idle");
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
 
   // Screencast capture & WebSocket/MediaRecorder pipeline state
   const [screencastStream, setScreencastStream] = useState<MediaStream | null>(null);
@@ -730,6 +741,12 @@ export function App() {
     let cancelled = false;
 
     if (isTauriRuntime()) {
+      void getVersion()
+        .then((v) => {
+          if (!cancelled && v) setAppVersion(v);
+        })
+        .catch(() => {});
+
       void invoke<BroadcasterStats>("get_stats")
         .then((s) => {
           if (!cancelled) setStats(s);
@@ -873,6 +890,41 @@ export function App() {
     });
   };
 
+  const handleCheckForUpdates = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      setUpdateState("error");
+      setUpdateError("Update checks require the desktop Tauri runtime.");
+      return;
+    }
+    setUpdateState("checking");
+    setUpdateError(null);
+    try {
+      const result = await invoke<UpdateCheckResult>("check_for_updates");
+      setUpdateInfo(result);
+      if (result.updateAvailable) {
+        setUpdateState("available");
+        setUpdateDismissed(false);
+        appendLog(
+          "host",
+          "info",
+          `Update available: v${result.latestVersion} (current v${result.currentVersion}).`
+        );
+      } else {
+        setUpdateState("up-to-date");
+        appendLog(
+          "host",
+          "info",
+          `StreamPeer Broadcaster v${result.currentVersion} is up to date.`
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateState("error");
+      setUpdateError(msg);
+      appendLog("host", "warn", `Update check failed: ${msg}`);
+    }
+  }, [appendLog]);
+
   const envBadges: ReadonlyArray<{ key: string; label: string; ok: boolean | null }> = [
     { key: "ffmpeg", label: "ffmpeg", ok: envStatus ? envStatus.ffmpeg : null },
     {
@@ -922,13 +974,31 @@ export function App() {
                   )}
                 </div>
                 <p className="text-[11px] text-muted-foreground">
-                  Zero-Knowledge P2P HLS Origin · Linux Host
+                  Zero-Knowledge P2P HLS Origin · v{appVersion}
                 </p>
               </div>
             </div>
 
-            {/* Right: Env Badges + VPN Pill + Primary Start/Stop */}
+            {/* Right: Env Badges + VPN Pill + Update Check + Primary Start/Stop */}
             <div className="flex flex-wrap items-center gap-2.5">
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => void handleCheckForUpdates()}
+                disabled={updateState === "checking"}
+                title="Check GitHub Releases for a signed desktop update"
+                className="text-[11px] text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100"
+              >
+                {updateState === "checking" ? (
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ArrowUpCircle className="size-3.5" aria-hidden="true" />
+                )}
+                {updateState === "available" && updateInfo
+                  ? `v${updateInfo.latestVersion} available`
+                  : "Check Updates"}
+              </Button>
               {vpnStatus.state === "connected" && (
                 <Button
                   type="button"
@@ -1061,6 +1131,84 @@ export function App() {
 
         {/* Main Content */}
         <main className="mx-auto w-full max-w-6xl flex-1 space-y-4 px-4 py-5 sm:px-6">
+          {/* Update Available Notification Banner */}
+          {updateState === "available" && updateInfo && !updateDismissed && (
+            <Alert
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-3 border-sky-500/35 bg-sky-500/10 py-2.5 text-sky-200 [&>svg]:text-sky-400"
+            >
+              <div className="flex items-start gap-2.5">
+                <ArrowUpCircle
+                  className="mt-0.5 size-4 shrink-0 text-sky-400"
+                  aria-hidden="true"
+                />
+                <div className="space-y-0.5">
+                  <AlertTitle className="flex flex-wrap items-center gap-2 text-sky-100">
+                    <span>
+                      Update available: v{updateInfo.latestVersion} (installed v
+                      {updateInfo.currentVersion})
+                    </span>
+                    {updateInfo.signaturePresent && (
+                      <Badge
+                        variant="outline"
+                        className="border-emerald-500/35 bg-emerald-500/15 text-[10px] text-emerald-300"
+                      >
+                        Signed
+                      </Badge>
+                    )}
+                  </AlertTitle>
+                  {updateInfo.notes && (
+                    <AlertDescription className="text-sky-200/80">
+                      {updateInfo.notes}
+                    </AlertDescription>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {updateInfo.downloadUrl && (
+                  <Button
+                    asChild
+                    size="xs"
+                    className="bg-sky-600 text-white hover:bg-sky-500"
+                  >
+                    <a
+                      href={updateInfo.downloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <Download className="size-3.5" aria-hidden="true" />
+                      Download
+                    </a>
+                  </Button>
+                )}
+                <Button
+                  asChild
+                  size="xs"
+                  variant="outline"
+                  className="border-sky-400/40 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25"
+                >
+                  <a
+                    href={updateInfo.releaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <ExternalLink className="size-3.5" aria-hidden="true" />
+                    Release
+                  </a>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setUpdateDismissed(true)}
+                  className="text-sky-300 hover:bg-sky-500/20 hover:text-sky-100"
+                >
+                  Dismiss
+                </Button>
+              </div>
+            </Alert>
+          )}
+
           {/* Live Invite Banner */}
           {isRunning && session?.inviteUrl && (
             <Alert
@@ -1243,6 +1391,11 @@ export function App() {
               onRateLimitBurstChange={setRateLimitBurst}
               envStatus={envStatus}
               onRefreshEnv={() => void refreshEnvironment()}
+              appVersion={appVersion}
+              updateState={updateState}
+              updateInfo={updateInfo}
+              updateError={updateError}
+              onCheckForUpdates={() => void handleCheckForUpdates()}
             />
           </TabsContent>
         </main>

@@ -1,11 +1,16 @@
 import { useId } from "react";
 import {
+  ArrowUpCircle,
   CheckCircle2,
   Cpu,
+  Download,
+  ExternalLink,
   HardDrive,
+  Loader2,
   Network,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   XCircle,
 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -19,7 +24,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import type { EnvStatus } from "@/types";
+import type { EnvStatus, UpdateCheckResult, UpdateCheckState } from "@/types";
 
 interface SettingsTabProps {
   isRunning: boolean;
@@ -34,6 +39,11 @@ interface SettingsTabProps {
   onRateLimitBurstChange: (val: number) => void;
   envStatus: EnvStatus | null;
   onRefreshEnv: () => void;
+  appVersion: string;
+  updateState: UpdateCheckState;
+  updateInfo: UpdateCheckResult | null;
+  updateError: string | null;
+  onCheckForUpdates: () => void;
 }
 
 export function SettingsTab({
@@ -49,6 +59,11 @@ export function SettingsTab({
   onRateLimitBurstChange,
   envStatus,
   onRefreshEnv,
+  appVersion,
+  updateState,
+  updateInfo,
+  updateError,
+  onCheckForUpdates,
 }: SettingsTabProps) {
   const viewerUrlId = useId();
   const httpPortId = useId();
@@ -278,6 +293,123 @@ export function SettingsTab({
             </div>
           </div>
         </CardContent>
+      </Card>
+
+      {/* Application Updates (Opt-In) */}
+      <Card
+        aria-labelledby="app-updates-heading"
+        className="gap-4 border-border/90 bg-card/85 py-5 lg:col-span-12"
+      >
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 px-5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
+              <ArrowUpCircle className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div>
+              <CardTitle id="app-updates-heading" className="text-sm">
+                Application Updates
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Installed version <span className="font-mono text-zinc-300">v{appVersion}</span> · Manual opt-in check against GitHub Releases (zero automatic background requests)
+              </CardDescription>
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={onCheckForUpdates}
+            disabled={updateState === "checking"}
+            className="border border-border"
+          >
+            {updateState === "checking" ? (
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="size-3.5" aria-hidden="true" />
+            )}
+            {updateState === "checking" ? "Checking…" : "Check for Updates"}
+          </Button>
+        </CardHeader>
+
+        {(updateState === "up-to-date" ||
+          updateState === "available" ||
+          updateState === "error") && (
+          <CardContent className="px-5 pt-0">
+            {updateState === "up-to-date" && updateInfo && (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                <span>
+                  You are running the latest release (
+                  <span className="font-mono">v{updateInfo.currentVersion}</span>).
+                </span>
+              </div>
+            )}
+
+            {updateState === "available" && updateInfo && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 font-medium text-sky-100">
+                    <span>
+                      Version <span className="font-mono">v{updateInfo.latestVersion}</span> is available
+                    </span>
+                    {updateInfo.signaturePresent && (
+                      <Badge
+                        variant="outline"
+                        className="border-emerald-500/35 bg-emerald-500/15 text-[10px] text-emerald-300"
+                      >
+                        <ShieldCheck className="size-3" aria-hidden="true" />
+                        Signed manifest
+                      </Badge>
+                    )}
+                  </div>
+                  {updateInfo.notes && (
+                    <p className="text-[11px] text-sky-200/80">{updateInfo.notes}</p>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {updateInfo.downloadUrl && (
+                    <Button
+                      asChild
+                      size="xs"
+                      className="bg-sky-600 text-white hover:bg-sky-500"
+                    >
+                      <a
+                        href={updateInfo.downloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <Download className="size-3.5" aria-hidden="true" />
+                        Download
+                      </a>
+                    </Button>
+                  )}
+                  <Button
+                    asChild
+                    size="xs"
+                    variant="outline"
+                    className="border-sky-400/40 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25"
+                  >
+                    <a
+                      href={updateInfo.releaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <ExternalLink className="size-3.5" aria-hidden="true" />
+                      Release Notes
+                    </a>
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {updateState === "error" && updateError && (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                Update check failed: {updateError}
+              </div>
+            )}
+          </CardContent>
+        )}
       </Card>
     </div>
   );

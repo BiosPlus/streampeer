@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -16,6 +17,28 @@ import (
 	"github.com/BiosPlus/streampeer/host/internal/server"
 )
 
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
+
+func versionString() string {
+	return fmt.Sprintf("streampeer-host %s (commit=%s, date=%s)", version, commit, date)
+}
+
+func hasVersionFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "-version" || arg == "--version" {
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		log.Fatalf("streampeer-host: %v", err)
@@ -23,6 +46,15 @@ func main() {
 }
 
 func run(args []string) error {
+	return runWithOutput(args, os.Stdout)
+}
+
+func runWithOutput(args []string, stdout io.Writer) error {
+	if hasVersionFlag(args) {
+		_, err := fmt.Fprintln(stdout, versionString())
+		return err
+	}
+
 	cfg, err := config.Load(args, os.Getenv)
 	if err != nil {
 		return err

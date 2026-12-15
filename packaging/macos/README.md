@@ -56,3 +56,16 @@ The GitHub Actions workflow (`.github/workflows/release-desktop.yml`) automatica
 | `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
 
 When these secrets are omitted, CI still builds and publishes an ad-hoc/unsigned Universal `.dmg` and `.app.tar.gz`.
+
+## Auto-Updater & Signed Release Setup
+
+`desktop/src-tauri/tauri.conf.json` configures `bundle.createUpdaterArtifacts: true` and points `plugins.updater.endpoints` at `https://github.com/BiosPlus/streampeer/releases/latest/download/latest.json`. The desktop app includes an opt-in **Check Updates** button (`check_for_updates` Tauri command) that queries `latest.json` only when clicked.
+
+To activate full in-app binary self-updates via native `tauri-plugin-updater`:
+
+1. Generate a Tauri updater signing keypair and add `TAURI_SIGNING_PRIVATE_KEY` (and optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) to GitHub repository secrets, then set `plugins.updater.pubkey` in `desktop/src-tauri/tauri.conf.json`:
+   ```bash
+   npx --prefix desktop tauri signer generate -w ~/.tauri/streampeer.key
+   ```
+   Once `TAURI_SIGNING_PRIVATE_KEY` is configured, `.github/workflows/release-desktop.yml` automatically produces `.sig` updater signatures and publishes `latest.json`.
+2. Add the `tauri-plugin-updater` crate (`desktop/src-tauri/Cargo.toml`), register `.plugin(tauri_plugin_updater::Builder::new().build())` in `desktop/src-tauri/src/lib.rs`, and wire `@tauri-apps/plugin-updater` in the desktop frontend when online dependencies can be fetched.

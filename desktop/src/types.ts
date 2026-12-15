@@ -128,4 +128,22 @@ export interface ScreencastStatus {
   error: string | null;
 }
 
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  notes: string | null;
+  pubDate: string | null;
+  downloadUrl: string | null;
+  releaseUrl: string;
+  signaturePresent: boolean;
+}
+
+export type UpdateCheckState =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "error";
+
 export type TabId = "broadcast" | "vpn" | "stats" | "terminal" | "settings";

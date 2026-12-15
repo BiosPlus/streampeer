@@ -7,16 +7,32 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  verify-versions:
+    name: Verify Version Sync
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify version files match release tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            ./scripts/bump-version.sh --check "${GITHUB_REF_NAME#v}"
+          else
+            ./scripts/bump-version.sh --check
+          fi
+
   build-linux:
     name: Build Linux Packages (AppImage, deb, rpm)
+    needs: [verify-versions]
     runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Linux Tauri & WebKitGTK 4.1 dependencies
         run: |
@@ -36,17 +52,17 @@ jobs:
             rpm
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
       - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Cache Rust build artifacts
-        uses: swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: desktop/src-tauri -> target
 
@@ -59,70 +75,71 @@ jobs:
       - name: Run desktop Rust tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
-      - name: Build Tauri Linux bundles (AppImage, deb, rpm)
-        uses: tauri-apps/tauri-action@v0
+      - name: Configure Tauri bundle arguments
+        id: tauri_args
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: desktop
-          args: --bundles appimage,deb,rpm
-
-      - name: Stage release artifacts and generate SHA256SUMS.txt
+          HAS_TAURI_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
-          mkdir -p release-assets
-          cp desktop/src-tauri/target/release/bundle/appimage/*.AppImage release-assets/
-          cp desktop/src-tauri/target/release/bundle/deb/*.deb release-assets/
-          cp desktop/src-tauri/target/release/bundle/rpm/*.rpm release-assets/
-          cp packaging/arch/PKGBUILD release-assets/PKGBUILD
-
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG_VER="${GITHUB_REF#refs/tags/v}"
-            sed -i "s/^pkgver=.*/pkgver=${TAG_VER}/" release-assets/PKGBUILD
+          if [[ "${HAS_TAURI_KEY}" == "true" ]]; then
+            echo "args=--bundles appimage,deb,rpm" >> "${GITHUB_OUTPUT}"
+          else
+            echo "TAURI_SIGNING_PRIVATE_KEY not set; disabling updater .sig generation."
+            echo 'args=--bundles appimage,deb,rpm --config {"bundle":{"createUpdaterArtifacts":false}}' >> "${GITHUB_OUTPUT}"
           fi
 
-          (
-            cd release-assets
-            sha256sum *.AppImage *.deb *.rpm PKGBUILD > SHA256SUMS.txt
-          )
-          ls -lh release-assets/
-          cat release-assets/SHA256SUMS.txt
+      - name: Build Tauri Linux bundles (AppImage, deb, rpm)
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: desktop
+          args: ${{ steps.tauri_args.outputs.args }}
 
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+      - name: Stage Linux artifacts
+        run: |
+          shopt -s nullglob
+          mkdir -p release-assets
+          for f in \
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage \
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage.sig \
+            desktop/src-tauri/target/release/bundle/deb/*.deb \
+            desktop/src-tauri/target/release/bundle/rpm/*.rpm; do
+            base="$(basename "${f}")"
+            cp "${f}" "release-assets/${base// /-}"
+          done
+          ls -lh release-assets/
+
+      - name: Upload Linux workflow artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: streampeer-desktop-linux-x86_64
           path: release-assets/*
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/*
-          generate_release_notes: true
-          draft: false
-
   build-macos:
     name: Build macOS Universal Package (.dmg, .app)
+    needs: [verify-versions]
     runs-on: macos-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
       - name: Install Rust stable toolchain (Universal macOS targets)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Rust build artifacts
-        uses: swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: desktop/src-tauri -> target
 
@@ -135,10 +152,24 @@ jobs:
       - name: Run desktop Rust tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
+      - name: Configure Tauri bundle arguments
+        id: tauri_args
+        env:
+          HAS_TAURI_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "${HAS_TAURI_KEY}" == "true" ]]; then
+            echo "args=--target universal-apple-darwin --bundles dmg,app" >> "${GITHUB_OUTPUT}"
+          else
+            echo "TAURI_SIGNING_PRIVATE_KEY not set; disabling updater .sig generation."
+            echo 'args=--target universal-apple-darwin --bundles dmg,app --config {"bundle":{"createUpdaterArtifacts":false}}' >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Build Tauri macOS Universal bundles (.dmg, .app)
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -147,32 +178,145 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: desktop
-          args: --target universal-apple-darwin --bundles dmg,app
+          args: ${{ steps.tauri_args.outputs.args }}
 
-      - name: Stage macOS release artifacts and generate SHA256SUMS-macos.txt
+      - name: Stage macOS artifacts
         run: |
+          shopt -s nullglob
           mkdir -p release-assets
-          cp desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg release-assets/
-          tar -czf release-assets/StreamPeer-Broadcaster-universal-macos.app.tar.gz \
-            -C desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos \
-            "StreamPeer Broadcaster.app"
+          for f in desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg; do
+            base="$(basename "${f}")"
+            cp "${f}" "release-assets/${base// /-}"
+          done
 
-          (
-            cd release-assets
-            shasum -a 256 *.dmg *.tar.gz > SHA256SUMS-macos.txt
-          )
+          updater_tars=(desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz)
+          updater_sigs=(desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig)
+          if (( ${#updater_tars[@]} > 0 && ${#updater_sigs[@]} > 0 )); then
+            cp "${updater_tars[0]}" release-assets/StreamPeer-Broadcaster-universal-macos.app.tar.gz
+            cp "${updater_sigs[0]}" release-assets/StreamPeer-Broadcaster-universal-macos.app.tar.gz.sig
+          else
+            tar -czf release-assets/StreamPeer-Broadcaster-universal-macos.app.tar.gz \
+              -C desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos \
+              "StreamPeer Broadcaster.app"
+          fi
           ls -lh release-assets/
-          cat release-assets/SHA256SUMS-macos.txt
 
       - name: Upload macOS workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: streampeer-desktop-macos-universal
           path: release-assets/*
 
-      - name: Publish macOS assets to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  publish-release:
+    name: Sign & Publish GitHub Release
+    needs: [verify-versions, build-linux, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download Linux & macOS build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Prepare PKGBUILD with tagged source tarball SHA-256
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          TAG_VER="${TAG_NAME#v}"
+          ARCHIVE_URL="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG_NAME}.tar.gz"
+          curl -fsSL -o /tmp/source-tag.tar.gz "${ARCHIVE_URL}"
+          TARBALL_SHA256="$(sha256sum /tmp/source-tag.tar.gz | awk '{print $1}')"
+          rm -f /tmp/source-tag.tar.gz
+
+          if [[ ! "${TARBALL_SHA256}" =~ ^[0-9a-f]{64}$ ]] || [[ "${TARBALL_SHA256}" == "0000000000000000000000000000000000000000000000000000000000000000" ]]; then
+            echo "Invalid computed tarball SHA-256: ${TARBALL_SHA256}" >&2
+            exit 1
+          fi
+
+          cp packaging/arch/PKGBUILD release-assets/PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver=${TAG_VER}/" release-assets/PKGBUILD
+          sed -i "s/^sha256sums=.*/sha256sums=('${TARBALL_SHA256}')/" release-assets/PKGBUILD
+          grep -q "^sha256sums=('${TARBALL_SHA256}')$" release-assets/PKGBUILD
+
+      - name: Generate Tauri updater latest.json manifest (when signed)
+        run: |
+          python3 - "${GITHUB_REPOSITORY}" "${GITHUB_REF_NAME}" <<'PY'
+          import datetime
+          import json
+          import pathlib
+          import sys
+
+          repo = sys.argv[1]
+          tag_name = sys.argv[2]
+          tag_ver = tag_name[1:] if tag_name.startswith("v") else tag_name
+          assets_dir = pathlib.Path("release-assets")
+          base_url = f"https://github.com/{repo}/releases/download/{tag_name}"
+
+          platforms = {}
+
+          appimage_sigs = sorted(assets_dir.glob("*.AppImage.sig"))
+          if appimage_sigs:
+              sig_path = appimage_sigs[0]
+              bin_name = sig_path.name[:-4]
+              if (assets_dir / bin_name).is_file():
+                  platforms["linux-x86_64"] = {
+                      "signature": sig_path.read_text(encoding="utf-8").strip(),
+                      "url": f"{base_url}/{bin_name}",
+                  }
+
+          macos_sig = assets_dir / "StreamPeer-Broadcaster-universal-macos.app.tar.gz.sig"
+          macos_bin = assets_dir / "StreamPeer-Broadcaster-universal-macos.app.tar.gz"
+          if macos_sig.is_file() and macos_bin.is_file():
+              sig_text = macos_sig.read_text(encoding="utf-8").strip()
+              asset_url = f"{base_url}/{macos_bin.name}"
+              platforms["darwin-aarch64"] = {"signature": sig_text, "url": asset_url}
+              platforms["darwin-x86_64"] = {"signature": sig_text, "url": asset_url}
+
+          if not platforms:
+              print("No .sig updater artifacts found; skipping latest.json generation.")
+              sys.exit(0)
+
+          manifest = {
+              "version": tag_ver,
+              "notes": f"StreamPeer Broadcaster {tag_name}",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          out_path = assets_dir / "latest.json"
+          out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(f"Generated {out_path} with platforms: {list(platforms.keys())}")
+          PY
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          (
+            cd release-assets
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt*' -printf '%f\n' \
+              | LC_ALL=C sort \
+              | xargs sha256sum > SHA256SUMS.txt
+          )
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+
+      - name: Sign SHA256SUMS.txt with Sigstore Cosign (keyless)
+        run: |
+          cosign sign-blob --yes \
+            --output-signature release-assets/SHA256SUMS.txt.sig \
+            --output-certificate release-assets/SHA256SUMS.txt.pem \
+            release-assets/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: release-assets/*
           generate_release_notes: true

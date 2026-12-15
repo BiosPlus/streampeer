@@ -29,7 +29,8 @@ makedepends=(
 )
 options=('!lto')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('SKIP')
+# Replaced during release CI with the computed SHA-256 of the tagged v${pkgver}.tar.gz source archive
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
 
 prepare() {
   cd "streampeer-${pkgver}/desktop"
