@@ -34,21 +34,9 @@ export function formatTimeNow(): string {
   return now.toTimeString().slice(0, 8);
 }
 
-export function buildRtmpUrl(
-  port: number,
-  username?: string,
-  password?: string
-): string {
-  const user = username?.trim() ?? "";
-  const pass = password ?? "";
-  let auth = "";
-  if (user.length > 0 && pass.length > 0) {
-    auth = `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@`;
-  } else if (user.length > 0) {
-    auth = `${encodeURIComponent(user)}@`;
-  }
+export function buildRtmpUrl(port: number): string {
   const safePort = Number.isFinite(port) && port > 0 ? Math.floor(port) : 11935;
-  return `rtmp://${auth}127.0.0.1:${safePort}/live/stream`;
+  return `rtmp://127.0.0.1:${safePort}/live/stream`;
 }
 
 export function buildFfmpegPipeCommand(rtmpUrl: string): string {

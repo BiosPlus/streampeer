@@ -7,7 +7,7 @@ pub mod vpn;
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
 };
@@ -37,12 +37,12 @@ use crate::{
     p2p_seeder::{start_p2p_seeder, RunningP2PSeeder},
     pipeline::{
         binary_exists, cleanup_hls_dir, default_ram_disk_dir, is_ram_backed_dir, prepare_hls_dir,
-        spawn_rtmp_ffmpeg, spawn_screencast_ffmpeg, spawn_ytdlp_pipeline, start_cloudflared_tunnel,
-        unmount_macos_ram_disk, LogEvent, YtdlpOptions,
+        spawn_rtmp_ffmpeg, spawn_rtmp_rearm_loop, spawn_screencast_ffmpeg, spawn_ytdlp_pipeline,
+        start_cloudflared_tunnel, unmount_macos_ram_disk, CancelToken, LogEvent, YtdlpOptions,
     },
     vpn::{
-        connect_vpn as vpn_connect_impl, redact_secret_url, wipe_vpn_shm_dir, ActiveVpn,
-        VpnConnectConfig, VpnRoutingContext, VpnStatus,
+        connect_vpn as vpn_connect_impl, wipe_vpn_shm_dir, ActiveVpn, VpnConnectConfig,
+        VpnRoutingContext, VpnStatus,
     },
 };
 
@@ -69,7 +69,9 @@ pub struct BroadcastStartConfig {
     pub viewer_base_url: String,
     pub http_port: u16,
     pub rtmp_port: u16,
+    #[serde(default)]
     pub rtmp_username: Option<String>,
+    #[serde(default)]
     pub rtmp_password: Option<String>,
     pub ytdlp_url: Option<String>,
     pub ytdlp_start_time: Option<String>,
@@ -114,32 +116,43 @@ struct ManagedChild {
 }
 
 impl ManagedChild {
-    fn spawn(child: Child, source: &'static str, log_tx: mpsc::UnboundedSender<LogEvent>) -> Self {
-        Self::spawn_inner(child, source, log_tx, None)
+    fn spawn(
+        child: Child,
+        source: &'static str,
+        log_tx: mpsc::UnboundedSender<LogEvent>,
+        cancel: CancelToken,
+    ) -> Self {
+        Self::spawn_inner(child, source, log_tx, cancel, None)
     }
 
     fn spawn_with_on_exit<F>(
         child: Child,
         source: &'static str,
         log_tx: mpsc::UnboundedSender<LogEvent>,
+        cancel: CancelToken,
         on_exit: F,
     ) -> Self
     where
         F: FnOnce(String, bool) + Send + 'static,
     {
-        Self::spawn_inner(child, source, log_tx, Some(Box::new(on_exit)))
+        Self::spawn_inner(child, source, log_tx, cancel, Some(Box::new(on_exit)))
     }
 
     fn spawn_inner(
         mut child: Child,
         source: &'static str,
         log_tx: mpsc::UnboundedSender<LogEvent>,
+        cancel: CancelToken,
         on_exit: Option<Box<dyn FnOnce(String, bool) + Send>>,
     ) -> Self {
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let handle = tokio::spawn(async move {
             tokio::select! {
                 _ = stop_rx => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+                _ = cancel.cancelled() => {
                     let _ = child.kill().await;
                     let _ = child.wait().await;
                 }
@@ -178,6 +191,18 @@ impl ManagedChild {
     }
 }
 
+async fn join_or_abort_tasks(handles: Vec<JoinHandle<()>>) {
+    for mut handle in handles {
+        if tokio::time::timeout(std::time::Duration::from_secs(2), &mut handle)
+            .await
+            .is_err()
+        {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+}
+
 struct RamDiskGuard {
     device: Option<String>,
 }
@@ -187,7 +212,7 @@ impl RamDiskGuard {
         Self { device }
     }
 
-    fn take(mut self) -> Option<String> {
+    fn take(&mut self) -> Option<String> {
         self.device.take()
     }
 }
@@ -200,20 +225,150 @@ impl Drop for RamDiskGuard {
     }
 }
 
+struct BroadcastStartupGuard {
+    cancel: CancelToken,
+    hls_dir: Option<PathBuf>,
+    hls_dir_prepared: bool,
+    ram_disk: RamDiskGuard,
+    origin: Option<RunningOrigin>,
+    p2p_seeder: Option<Arc<RunningP2PSeeder>>,
+    tunnel_child: Option<Child>,
+    ytdlp_children: Vec<ManagedChild>,
+    ffmpeg_child: Option<ManagedChild>,
+    task_handles: Vec<JoinHandle<()>>,
+    log_task: Option<JoinHandle<()>>,
+    armed: bool,
+}
+
+impl BroadcastStartupGuard {
+    fn new(cancel: CancelToken) -> Self {
+        Self {
+            cancel,
+            hls_dir: None,
+            hls_dir_prepared: false,
+            ram_disk: RamDiskGuard::new(None),
+            origin: None,
+            p2p_seeder: None,
+            tunnel_child: None,
+            ytdlp_children: Vec::new(),
+            ffmpeg_child: None,
+            task_handles: Vec::new(),
+            log_task: None,
+            armed: true,
+        }
+    }
+
+    async fn cleanup(mut self) {
+        self.armed = false;
+        self.cancel.cancel();
+
+        if let Some(seeder) = self.p2p_seeder.take() {
+            seeder.stop().await;
+        }
+        for yt in self.ytdlp_children.drain(..) {
+            yt.stop().await;
+        }
+        if let Some(ff) = self.ffmpeg_child.take() {
+            ff.stop().await;
+        }
+        if let Some(mut cf) = self.tunnel_child.take() {
+            let _ = cf.kill().await;
+            let _ = cf.wait().await;
+        }
+        if let Some(origin) = self.origin.take() {
+            origin.stop().await;
+        }
+        join_or_abort_tasks(std::mem::take(&mut self.task_handles)).await;
+        if let Some(lt) = self.log_task.take() {
+            lt.abort();
+            let _ = lt.await;
+        }
+        if self.hls_dir_prepared {
+            if let Some(ref dir) = self.hls_dir {
+                cleanup_hls_dir(dir);
+            }
+        }
+        if let Some(dev) = self.ram_disk.take() {
+            unmount_macos_ram_disk(Some(&dev));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_active_session(
+        &mut self,
+        id: u64,
+        info: SessionInfo,
+        hls_dir: PathBuf,
+        hls_media_key: [u8; 16],
+        metrics: Arc<OriginMetrics>,
+        stats_task: JoinHandle<()>,
+    ) -> ActiveSession {
+        self.armed = false;
+        let tunnel_child = self.tunnel_child.take();
+        ActiveSession {
+            id,
+            info,
+            hls_dir,
+            ram_disk_device: self.ram_disk.take(),
+            hls_media_key,
+            cancel: self.cancel.clone(),
+            origin: self.origin.take(),
+            p2p_seeder: self.p2p_seeder.take(),
+            metrics,
+            tunnel_child: tunnel_child
+                .map(|_| unreachable!("tunnel_child must be moved before into_active_session")),
+            ytdlp_children: std::mem::take(&mut self.ytdlp_children),
+            ffmpeg_child: self.ffmpeg_child.take(),
+            task_handles: std::mem::take(&mut self.task_handles),
+            stats_task: Some(stats_task),
+            log_task: self.log_task.take(),
+        }
+    }
+}
+
+impl Drop for BroadcastStartupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.cancel.cancel();
+        if let Some(ref mut origin) = self.origin {
+            origin.signal_shutdown();
+        }
+        for h in &self.task_handles {
+            h.abort();
+        }
+        if let Some(ref lt) = self.log_task {
+            lt.abort();
+        }
+        if let Some(ref mut cf) = self.tunnel_child {
+            let _ = cf.start_kill();
+        }
+        if self.hls_dir_prepared {
+            if let Some(ref dir) = self.hls_dir {
+                cleanup_hls_dir(dir);
+            }
+        }
+        // self.ram_disk's Drop will unmount any mounted macOS RAM disk.
+    }
+}
+
 struct ActiveSession {
     id: u64,
     info: SessionInfo,
     hls_dir: PathBuf,
     ram_disk_device: Option<String>,
     hls_media_key: [u8; 16],
+    cancel: CancelToken,
     origin: Option<RunningOrigin>,
     p2p_seeder: Option<Arc<RunningP2PSeeder>>,
     metrics: Arc<OriginMetrics>,
     tunnel_child: Option<ManagedChild>,
     ytdlp_children: Vec<ManagedChild>,
     ffmpeg_child: Option<ManagedChild>,
-    stats_task: JoinHandle<()>,
-    log_task: JoinHandle<()>,
+    task_handles: Vec<JoinHandle<()>>,
+    stats_task: Option<JoinHandle<()>>,
+    log_task: Option<JoinHandle<()>>,
 }
 
 impl Drop for ActiveSession {
@@ -225,11 +380,13 @@ impl Drop for ActiveSession {
 impl ActiveSession {
     async fn stop(mut self) {
         self.hls_media_key.zeroize();
-        self.stats_task.abort();
+        self.cancel.cancel();
+        if let Some(st) = self.stats_task.take() {
+            st.abort();
+            let _ = st.await;
+        }
         if let Some(seeder) = self.p2p_seeder.take() {
-            if let Ok(owned) = Arc::try_unwrap(seeder) {
-                owned.stop().await;
-            }
+            seeder.stop().await;
         }
         for yt in self.ytdlp_children.drain(..) {
             yt.stop().await;
@@ -241,9 +398,13 @@ impl ActiveSession {
             cf.stop().await;
         }
         if let Some(origin) = self.origin.take() {
-            let _ = origin.shutdown_tx.send(());
+            origin.stop().await;
         }
-        self.log_task.abort();
+        join_or_abort_tasks(std::mem::take(&mut self.task_handles)).await;
+        if let Some(lt) = self.log_task.take() {
+            lt.abort();
+            let _ = lt.await;
+        }
         cleanup_hls_dir(&self.hls_dir);
         unmount_macos_ram_disk(self.ram_disk_device.as_deref());
     }
@@ -252,7 +413,10 @@ impl ActiveSession {
 pub struct AppState {
     session: Mutex<Option<ActiveSession>>,
     vpn: Mutex<Option<ActiveVpn>>,
+    vpn_cancel: Mutex<Option<CancelToken>>,
+    vpn_log_task: Mutex<Option<JoinHandle<()>>>,
     vpn_status: Mutex<VpnStatus>,
+    is_closing: AtomicBool,
 }
 
 impl AppState {
@@ -260,6 +424,8 @@ impl AppState {
         Self {
             session: Mutex::new(None),
             vpn: Mutex::new(None),
+            vpn_cancel: Mutex::new(None),
+            vpn_log_task: Mutex::new(None),
             vpn_status: Mutex::new(VpnStatus {
                 mode: "disabled".into(),
                 state: "disconnected".into(),
@@ -269,6 +435,7 @@ impl AppState {
                 endpoint: None,
                 detail: None,
             }),
+            is_closing: AtomicBool::new(false),
         }
     }
 }
@@ -301,6 +468,19 @@ async fn get_vpn_status(state: State<'_, AppState>) -> Result<VpnStatus, String>
     Ok(state.vpn_status.lock().await.clone())
 }
 
+async fn stop_vpn_resources(state: &AppState) {
+    if let Some(cancel) = state.vpn_cancel.lock().await.take() {
+        cancel.cancel();
+    }
+    if let Some(log_task) = state.vpn_log_task.lock().await.take() {
+        log_task.abort();
+        let _ = log_task.await;
+    }
+    if let Some(prev) = state.vpn.lock().await.take() {
+        prev.disconnect().await;
+    }
+}
+
 #[tauri::command]
 async fn connect_vpn(
     app: AppHandle,
@@ -311,9 +491,7 @@ async fn connect_vpn(
         return Err("Stop the active broadcast before changing VPN connections.".into());
     }
 
-    if let Some(prev) = state.vpn.lock().await.take() {
-        prev.disconnect().await;
-    }
+    stop_vpn_resources(&state).await;
 
     if config.mode == "disabled" {
         let status = VpnStatus {
@@ -330,56 +508,80 @@ async fn connect_vpn(
         return Ok(status);
     }
 
+    let vpn_cancel = CancelToken::new();
     let (log_tx, mut log_rx) = mpsc::unbounded_channel::<LogEvent>();
     let app_for_logs = app.clone();
-    tokio::spawn(async move {
-        while let Some(ev) = log_rx.recv().await {
-            let _ = app_for_logs.emit("streampeer://log", ev);
+    let cancel_logs = vpn_cancel.clone();
+    let vpn_log_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = cancel_logs.cancelled() => break,
+                ev = log_rx.recv() => match ev {
+                    Some(e) => {
+                        let _ = app_for_logs.emit("streampeer://log", e);
+                    }
+                    None => break,
+                }
+            }
         }
     });
 
     let (ks_tx, ks_rx) = oneshot::channel::<String>();
-    let active = vpn_connect_impl(&config, log_tx, ks_tx).await?;
+    let active = match vpn_connect_impl(&config, log_tx, ks_tx).await {
+        Ok(a) => a,
+        Err(e) => {
+            vpn_cancel.cancel();
+            vpn_log_task.abort();
+            let _ = vpn_log_task.await;
+            return Err(e);
+        }
+    };
     let status = active.status.clone();
 
     *state.vpn.lock().await = Some(active);
+    *state.vpn_cancel.lock().await = Some(vpn_cancel.clone());
+    *state.vpn_log_task.lock().await = Some(vpn_log_task);
     *state.vpn_status.lock().await = status.clone();
     let _ = app.emit("streampeer://vpn-status", status.clone());
 
     // Fail-closed killswitch watcher: tears down any active broadcast immediately if VPN drops
     let app_ks = app.clone();
+    let cancel_ks = vpn_cancel;
     tokio::spawn(async move {
-        if let Ok(reason) = ks_rx.await {
-            let app_state = app_ks.state::<AppState>();
-            if let Some(sess) = app_state.session.lock().await.take() {
-                sess.stop().await;
-                let _ = app_ks.emit("streampeer://stats", BroadcasterStats::default());
-                let _ = app_ks.emit(
-                    "streampeer://log",
-                    LogEvent::now(
-                        "host",
-                        "error",
-                        format!(
-                            "[KILLSWITCH] Broadcast terminated immediately to prevent IP leak: {reason}"
-                        ),
+        let reason = tokio::select! {
+            _ = cancel_ks.cancelled() => return,
+            res = ks_rx => match res {
+                Ok(r) => r,
+                Err(_) => return,
+            }
+        };
+        let app_state = app_ks.state::<AppState>();
+        if let Some(sess) = app_state.session.lock().await.take() {
+            sess.stop().await;
+            let _ = app_ks.emit("streampeer://stats", BroadcasterStats::default());
+            let _ = app_ks.emit(
+                "streampeer://log",
+                LogEvent::now(
+                    "host",
+                    "error",
+                    format!(
+                        "[KILLSWITCH] Broadcast terminated immediately to prevent IP leak: {reason}"
                     ),
-                );
-            }
-            if let Some(vpn_handle) = app_state.vpn.lock().await.take() {
-                vpn_handle.disconnect().await;
-            }
-            let tripped = VpnStatus {
-                mode: config.mode.clone(),
-                state: "killswitch_tripped".into(),
-                killswitch: true,
-                exit_ip: None,
-                interface_name: None,
-                endpoint: None,
-                detail: Some(reason),
-            };
-            *app_state.vpn_status.lock().await = tripped.clone();
-            let _ = app_ks.emit("streampeer://vpn-status", tripped);
+                ),
+            );
         }
+        stop_vpn_resources(&app_state).await;
+        let tripped = VpnStatus {
+            mode: config.mode.clone(),
+            state: "killswitch_tripped".into(),
+            killswitch: true,
+            exit_ip: None,
+            interface_name: None,
+            endpoint: None,
+            detail: Some(reason),
+        };
+        *app_state.vpn_status.lock().await = tripped.clone();
+        let _ = app_ks.emit("streampeer://vpn-status", tripped);
     });
 
     Ok(status)
@@ -404,9 +606,7 @@ async fn disconnect_vpn(app: AppHandle, state: State<'_, AppState>) -> Result<Vp
         }
     }
 
-    if let Some(vpn_handle) = state.vpn.lock().await.take() {
-        vpn_handle.disconnect().await;
-    }
+    stop_vpn_resources(&state).await;
 
     let status = VpnStatus {
         mode: "disabled".into(),
@@ -452,20 +652,49 @@ async fn start_broadcast(
         );
     }
 
-    let proxy_secret_url = vpn_routing.proxy.as_ref().map(|p| p.to_secret_url());
-
     // Stop any previous session cleanly
     if let Some(prev) = state.session.lock().await.take() {
         prev.stop().await;
     }
 
+    let cancel = CancelToken::new();
+    let mut guard = BroadcastStartupGuard::new(cancel);
+
+    match start_broadcast_inner(&app, &state, config, vpn_routing, &mut guard).await {
+        Ok(info) => Ok(info),
+        Err(err) => {
+            guard.cleanup().await;
+            Err(err)
+        }
+    }
+}
+
+async fn start_broadcast_inner(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    config: BroadcastStartConfig,
+    vpn_routing: VpnRoutingContext,
+    guard: &mut BroadcastStartupGuard,
+) -> Result<SessionInfo, String> {
+    let proxy_secret_url = vpn_routing.proxy.as_ref().map(|p| p.to_secret_url());
+    let cancel = guard.cancel.clone();
+
     let (log_tx, mut log_rx) = tokio::sync::mpsc::unbounded_channel::<LogEvent>();
     let app_for_logs = app.clone();
-    let log_task = tokio::spawn(async move {
-        while let Some(ev) = log_rx.recv().await {
-            let _ = app_for_logs.emit("streampeer://log", ev);
+    let cancel_logs = cancel.clone();
+    guard.log_task = Some(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = cancel_logs.cancelled() => break,
+                ev = log_rx.recv() => match ev {
+                    Some(e) => {
+                        let _ = app_for_logs.emit("streampeer://log", e);
+                    }
+                    None => break,
+                }
+            }
         }
-    });
+    }));
 
     let _ = log_tx.send(LogEvent::now(
         "host",
@@ -477,14 +706,15 @@ async fn start_broadcast(
     ));
 
     #[cfg(target_os = "macos")]
-    let (hls_dir, ram_disk_guard) = match crate::pipeline::mount_macos_ram_disk() {
+    let hls_dir = match crate::pipeline::mount_macos_ram_disk() {
         Ok((dir, dev)) => {
             let _ = log_tx.send(LogEvent::now(
                 "host",
                 "info",
                 format!("Mounted 256 MiB macOS RAM disk at {}", dir.display()),
             ));
-            (dir, RamDiskGuard::new(dev))
+            guard.ram_disk = RamDiskGuard::new(dev);
+            dir
         }
         Err(err) => {
             let fallback = std::env::temp_dir().join("streampeer-desktop");
@@ -496,11 +726,11 @@ async fn start_broadcast(
                     fallback.display()
                 ),
             ));
-            (fallback, RamDiskGuard::new(None))
+            fallback
         }
     };
     #[cfg(not(target_os = "macos"))]
-    let (hls_dir, ram_disk_guard) = {
+    let hls_dir = {
         let dir = default_ram_disk_dir();
         if !is_ram_backed_dir(&dir) {
             let _ = log_tx.send(LogEvent::now(
@@ -512,20 +742,22 @@ async fn start_broadcast(
                 ),
             ));
         }
-        (dir, RamDiskGuard::new(None))
+        dir
     };
+    guard.hls_dir = Some(hls_dir.clone());
+
     let salt = generate_salt();
     let signing_key = generate_manifest_signer();
     let pub_key_bytes = signing_key.verifying_key().to_bytes();
 
     // Start egress tunnel or configure Direct P2P / custom URL
-    let (public_base_url, tunnel_child) = if config.egress_mode == "p2p" {
+    let public_base_url = if config.egress_mode == "p2p" {
         let _ = log_tx.send(LogEvent::now(
             "host",
             "info",
             "Direct P2P mode (tunnel-free) — Peer #0 WebRTC seeder will distribute signed manifests & segments directly.",
         ));
-        ("https://p2p.streampeer.invalid".to_string(), None)
+        "https://p2p.streampeer.invalid".to_string()
     } else if config.egress_mode == "custom" {
         let raw = config
             .public_base_url
@@ -537,7 +769,7 @@ async fn start_broadcast(
         if raw.is_empty() {
             return Err("Public Base URL is required in custom egress mode.".into());
         }
-        (raw, None)
+        raw
     } else {
         let _ = log_tx.send(LogEvent::now(
             "cloudflared",
@@ -547,18 +779,21 @@ async fn start_broadcast(
                 config.http_port
             ),
         ));
-        let (url, child) = start_cloudflared_tunnel(
+        let (url, child, stderr_task) = start_cloudflared_tunnel(
             config.http_port,
             proxy_secret_url.as_deref(),
             log_tx.clone(),
+            cancel.clone(),
         )
         .await?;
+        guard.tunnel_child = Some(child);
+        guard.task_handles.push(stderr_task);
         let _ = log_tx.send(LogEvent::now(
             "cloudflared",
             "info",
             format!("Quick Tunnel ready: {url}"),
         ));
-        (url, Some(child))
+        url
     };
 
     let origin_manifest_url = format!("{public_base_url}/stream.m3u8");
@@ -570,6 +805,7 @@ async fn start_broadcast(
     )
     .map_err(|e| format!("encrypt invite: {e}"))?;
 
+    guard.hls_dir_prepared = true;
     let keyinfo_path = prepare_hls_dir(&hls_dir, &keys.hls_media_key)?;
 
     let signing_key_for_p2p = signing_key.clone();
@@ -583,24 +819,31 @@ async fn start_broadcast(
     .await?;
 
     let metrics = Arc::clone(&origin.metrics);
+    let screencast_tx_slot = Arc::clone(&origin.screencast_tx);
+    let screencast_token = origin.screencast_token.clone();
+    guard.origin = Some(origin);
 
-    // Build RTMP ingest URL with optional username/password credentials
-    let rtmp_auth = match (
-        config
-            .rtmp_username
+    // RTMP ingest binds strictly to 127.0.0.1 without RTMP credential auth.
+    let has_unused_rtmp_creds = config
+        .rtmp_username
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        || config
+            .rtmp_password
             .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        config.rtmp_password.as_deref().filter(|s| !s.is_empty()),
-    ) {
-        (Some(u), Some(p)) => format!("{u}:{p}@"),
-        (Some(u), None) => format!("{u}@"),
-        _ => String::new(),
-    };
-    let rtmp_ingest_url = format!(
-        "rtmp://{rtmp_auth}127.0.0.1:{}/live/stream",
-        config.rtmp_port
-    );
+            .is_some_and(|s| !s.is_empty());
+    if has_unused_rtmp_creds && config.source_mode == "rtmp" {
+        let _ = log_tx.send(LogEvent::now(
+            "host",
+            "warn",
+            format!(
+                "RTMP ingest binds loopback-only (127.0.0.1:{}) without credential auth; ignoring unused RTMP username/password.",
+                config.rtmp_port
+            ),
+        ));
+    }
+    let rtmp_ingest_url = format!("rtmp://127.0.0.1:{}/live/stream", config.rtmp_port);
     let rtmp_listen_url = format!("rtmp://127.0.0.1:{}/live", config.rtmp_port);
 
     let seg_time = config.hls_segment_time.max(2);
@@ -642,155 +885,131 @@ async fn start_broadcast(
         }
     };
 
-    let pipeline_result: Result<(Vec<ManagedChild>, Option<ManagedChild>), String> =
-        match config.source_mode.as_str() {
-            "screencast" => match spawn_screencast_ffmpeg(
+    match config.source_mode.as_str() {
+        "screencast" => {
+            let (child, tx, sc_tasks) = spawn_screencast_ffmpeg(
                 &hls_dir,
                 &keyinfo_path,
                 seg_time,
                 list_size,
                 log_tx.clone(),
-            ) {
-                Ok((child, tx)) => {
-                    *origin.screencast_tx.lock().unwrap() = Some(tx);
-                    let _ = log_tx.send(LogEvent::now(
-                    "screencast",
-                    "info",
-                    "Screencast WebSocket pipe ready — select a screen/window to begin streaming.",
-                ));
-                    Ok((
-                        Vec::new(),
-                        Some(ManagedChild::spawn_with_on_exit(
-                            child,
-                            "ffmpeg",
-                            log_tx.clone(),
-                            make_ffmpeg_exit_handler(app.clone(), session_id),
-                        )),
-                    ))
-                }
-                Err(e) => Err(e),
-            },
-            "ytdlp" => {
-                let url_res = config
-                    .ytdlp_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "yt-dlp URL is required in yt-dlp mode.".to_string());
-                match url_res {
-                    Ok(url) => {
-                        let yt_opts = YtdlpOptions {
-                            url: url.to_string(),
-                            start_time: config.ytdlp_start_time.clone(),
-                            quality: config
-                                .ytdlp_quality
-                                .clone()
-                                .unwrap_or_else(|| "720p".to_string()),
-                            custom_format: config.ytdlp_custom_format.clone(),
-                            pipe_mode: config
-                                .ytdlp_pipe_mode
-                                .clone()
-                                .unwrap_or_else(|| "dual-pipe".to_string()),
-                            bitrate: config
-                                .ytdlp_bitrate
-                                .clone()
-                                .unwrap_or_else(|| "2000k".to_string()),
-                            extra_args: config.ytdlp_extra_args.clone(),
-                            proxy_url: proxy_secret_url.clone(),
-                        };
-                        match spawn_ytdlp_pipeline(
-                            &yt_opts,
-                            &hls_dir,
-                            &keyinfo_path,
-                            seg_time,
-                            list_size,
-                            log_tx.clone(),
-                        )
-                        .await
-                        {
-                            Ok((yt_children, ff_child)) => {
-                                let _ = log_tx.send(LogEvent::now(
-                                    "ffmpeg",
-                                    "info",
-                                    format!(
-                                        "Piping yt-dlp ({}, {}, {}) into encrypted RAM-disk HLS.",
-                                        yt_opts.pipe_mode, yt_opts.quality, yt_opts.bitrate
-                                    ),
-                                ));
-                                let managed_yt = yt_children
-                                    .into_iter()
-                                    .map(|c| ManagedChild::spawn(c, "yt-dlp", log_tx.clone()))
-                                    .collect();
-                                Ok((
-                                    managed_yt,
-                                    Some(ManagedChild::spawn_with_on_exit(
-                                        ff_child,
-                                        "ffmpeg",
-                                        log_tx.clone(),
-                                        make_ffmpeg_exit_handler(app.clone(), session_id),
-                                    )),
-                                ))
-                            }
-                            Err(e) => Err(e),
-                        }
-                    }
-                    Err(e) => Err(e),
-                }
-            }
-            _ => match spawn_rtmp_ffmpeg(
+                cancel.clone(),
+            )?;
+            guard.task_handles.extend(sc_tasks);
+            *screencast_tx_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+            let _ = log_tx.send(LogEvent::now(
+                "screencast",
+                "info",
+                "Screencast WebSocket pipe ready — select a screen/window to begin streaming.",
+            ));
+            guard.ffmpeg_child = Some(ManagedChild::spawn_with_on_exit(
+                child,
+                "ffmpeg",
+                log_tx.clone(),
+                cancel.clone(),
+                make_ffmpeg_exit_handler(app.clone(), session_id),
+            ));
+        }
+        "ytdlp" => {
+            let url = config
+                .ytdlp_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "yt-dlp URL is required in yt-dlp mode.".to_string())?;
+            let yt_opts = YtdlpOptions {
+                url: url.to_string(),
+                start_time: config.ytdlp_start_time.clone(),
+                quality: config
+                    .ytdlp_quality
+                    .clone()
+                    .unwrap_or_else(|| "720p".to_string()),
+                custom_format: config.ytdlp_custom_format.clone(),
+                pipe_mode: config
+                    .ytdlp_pipe_mode
+                    .clone()
+                    .unwrap_or_else(|| "dual-pipe".to_string()),
+                bitrate: config
+                    .ytdlp_bitrate
+                    .clone()
+                    .unwrap_or_else(|| "2000k".to_string()),
+                extra_args: config.ytdlp_extra_args.clone(),
+                proxy_url: proxy_secret_url.clone(),
+            };
+            let (yt_children, ff_child, yt_tasks) = spawn_ytdlp_pipeline(
+                &yt_opts,
+                &hls_dir,
+                &keyinfo_path,
+                seg_time,
+                list_size,
+                log_tx.clone(),
+                cancel.clone(),
+            )
+            .await?;
+            guard.task_handles.extend(yt_tasks);
+            let _ = log_tx.send(LogEvent::now(
+                "ffmpeg",
+                "info",
+                format!(
+                    "Piping yt-dlp ({}, {}, {}) into encrypted RAM-disk HLS.",
+                    yt_opts.pipe_mode, yt_opts.quality, yt_opts.bitrate
+                ),
+            ));
+            guard.ytdlp_children = yt_children
+                .into_iter()
+                .map(|c| ManagedChild::spawn(c, "yt-dlp", log_tx.clone(), cancel.clone()))
+                .collect();
+            guard.ffmpeg_child = Some(ManagedChild::spawn_with_on_exit(
+                ff_child,
+                "ffmpeg",
+                log_tx.clone(),
+                cancel.clone(),
+                make_ffmpeg_exit_handler(app.clone(), session_id),
+            ));
+        }
+        _ => {
+            let (initial_child, initial_stderr) = spawn_rtmp_ffmpeg(
                 &rtmp_listen_url,
                 &hls_dir,
                 &keyinfo_path,
                 seg_time,
                 list_size,
                 log_tx.clone(),
-            ) {
-                Ok(child) => {
-                    let _ = log_tx.send(LogEvent::now(
-                        "host",
-                        "info",
-                        format!(
-                            "Listening for OBS / FFmpeg RTMP push on {}",
-                            redact_secret_url(&rtmp_ingest_url)
-                        ),
-                    ));
-                    Ok((
-                        Vec::new(),
-                        Some(ManagedChild::spawn_with_on_exit(
-                            child,
-                            "ffmpeg",
-                            log_tx.clone(),
-                            make_ffmpeg_exit_handler(app.clone(), session_id),
-                        )),
-                    ))
-                }
-                Err(e) => Err(e),
-            },
-        };
-
-    let (ytdlp_children, ffmpeg_child) = match pipeline_result {
-        Ok(pair) => pair,
-        Err(err) => {
-            let _ = origin.shutdown_tx.send(());
-            if let Some(mut cf) = tunnel_child {
-                let _ = cf.kill().await;
-                let _ = cf.wait().await;
-            }
-            cleanup_hls_dir(&hls_dir);
-            log_task.abort();
-            return Err(err);
+                cancel.clone(),
+            )?;
+            let _ = log_tx.send(LogEvent::now(
+                "host",
+                "info",
+                format!(
+                    "Listening for OBS / FFmpeg RTMP push on {rtmp_ingest_url} (loopback-only, auto-rearm enabled)"
+                ),
+            ));
+            let rearm_task = spawn_rtmp_rearm_loop(
+                initial_child,
+                initial_stderr,
+                rtmp_listen_url,
+                hls_dir.clone(),
+                keyinfo_path,
+                seg_time,
+                list_size,
+                log_tx.clone(),
+                cancel.clone(),
+            );
+            guard.task_handles.push(rearm_task);
         }
-    };
+    }
 
     let p2p_seeder = if config.egress_mode == "p2p" {
-        Some(Arc::new(start_p2p_seeder(
+        let seeder = Arc::new(start_p2p_seeder(
             keys.swarm_id.clone(),
             hls_dir.clone(),
             signing_key_for_p2p,
             Arc::clone(&metrics),
             vpn_routing.clone(),
             log_tx.clone(),
-        )))
+        ));
+        guard.p2p_seeder = Some(Arc::clone(&seeder));
+        Some(seeder)
     } else {
         None
     };
@@ -811,7 +1030,7 @@ async fn start_broadcast(
         rtmp_ingest_url,
         screencast_ws_url: format!(
             "ws://127.0.0.1:{}/_screencast?token={}",
-            config.http_port, origin.screencast_token
+            config.http_port, screencast_token
         ),
         hls_dir: hls_dir.display().to_string(),
     };
@@ -828,12 +1047,18 @@ async fn start_broadcast(
     let app_for_stats = app.clone();
     let metrics_for_stats = Arc::clone(&metrics);
     let hls_dir_for_stats = hls_dir.clone();
-    let seeder_for_stats = p2p_seeder.clone();
+    let seeder_for_stats = p2p_seeder;
+    let cancel_stats = cancel.clone();
     let stats_task = tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
-            interval.tick().await;
-            let mut snap = metrics_for_stats.sample_snapshot(&hls_dir_for_stats, true);
+            tokio::select! {
+                _ = cancel_stats.cancelled() => break,
+                _ = interval.tick() => {}
+            }
+            let mut snap = metrics_for_stats
+                .sample_snapshot(&hls_dir_for_stats, true)
+                .await;
             if let Some(ref seeder) = seeder_for_stats {
                 snap.active_peers += seeder.connected_peers();
             }
@@ -841,23 +1066,21 @@ async fn start_broadcast(
         }
     });
 
-    let tunnel_child = tunnel_child.map(|c| ManagedChild::spawn(c, "cloudflared", log_tx.clone()));
+    let tunnel_child = guard
+        .tunnel_child
+        .take()
+        .map(|c| ManagedChild::spawn(c, "cloudflared", log_tx, cancel));
 
-    *state.session.lock().await = Some(ActiveSession {
-        id: session_id,
-        info: info.clone(),
+    let mut session = guard.build_active_session(
+        session_id,
+        info.clone(),
         hls_dir,
-        ram_disk_device: ram_disk_guard.take(),
-        hls_media_key: keys.hls_media_key,
-        origin: Some(origin),
-        p2p_seeder,
+        keys.hls_media_key,
         metrics,
-        tunnel_child,
-        ytdlp_children,
-        ffmpeg_child,
         stats_task,
-        log_task,
-    });
+    );
+    session.tunnel_child = tunnel_child;
+    *state.session.lock().await = Some(session);
 
     Ok(info)
 }
@@ -887,7 +1110,7 @@ async fn get_preview_key(state: State<'_, AppState>) -> Result<Option<String>, S
 async fn get_stats(state: State<'_, AppState>) -> Result<BroadcasterStats, String> {
     let guard = state.session.lock().await;
     if let Some(sess) = guard.as_ref() {
-        let mut snap = sess.metrics.sample_snapshot(&sess.hls_dir, true);
+        let mut snap = sess.metrics.sample_snapshot(&sess.hls_dir, true).await;
         if let Some(ref seeder) = sess.p2p_seeder {
             snap.active_peers += seeder.connected_peers();
         }
@@ -930,7 +1153,7 @@ async fn run_terminal_command(
         "status" => {
             let guard = state.session.lock().await;
             if let Some(sess) = guard.as_ref() {
-                let s = sess.metrics.sample_snapshot(&sess.hls_dir, true);
+                let s = sess.metrics.sample_snapshot(&sess.hls_dir, true).await;
                 Ok(format!(
                     "RUNNING ({}) | uptime: {}s | active peers: {} | out: {} bytes ({} B/s) | segs: {} | 429s: {} | swarm: {}…",
                     sess.info.source_mode,
@@ -981,23 +1204,103 @@ pub fn run() {
             get_vpn_status
         ])
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
                 let app = window.app_handle().clone();
-                tauri::async_runtime::block_on(async move {
+                let state = app.state::<AppState>();
+                if state
+                    .is_closing
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
+                    return;
+                }
+                let win = window.clone();
+                tauri::async_runtime::spawn(async move {
                     let state = app.state::<AppState>();
                     let sess = state.session.lock().await.take();
                     if let Some(s) = sess {
                         s.stop().await;
                     }
-                    let vpn = state.vpn.lock().await.take();
-                    if let Some(v) = vpn {
-                        v.disconnect().await;
-                    }
+                    stop_vpn_resources(&state).await;
                     wipe_vpn_shm_dir();
                     unmount_macos_ram_disk(None);
+                    let _ = win.destroy();
                 });
             }
         })
         .run(tauri::generate_context!())
         .expect("error while running StreamPeer desktop broadcaster");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn startup_guard_cleans_up_origin_seeder_tasks_and_keyfile_on_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "streampeer-startup-guard-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let cancel = CancelToken::new();
+        let mut guard = BroadcastStartupGuard::new(cancel.clone());
+        guard.hls_dir = Some(dir.clone());
+        guard.hls_dir_prepared = true;
+
+        let key = [0xabu8; 16];
+        let keyinfo = prepare_hls_dir(&dir, &key).unwrap();
+        assert!(dir.join(".streampeer.key").exists());
+        assert!(keyinfo.exists());
+
+        let signing_key = generate_manifest_signer();
+        let origin = start_origin_server(0, dir.clone(), signing_key.clone(), 60, 10)
+            .await
+            .unwrap();
+        let metrics = Arc::clone(&origin.metrics);
+        guard.origin = Some(origin);
+
+        let (log_tx, mut log_rx) = mpsc::unbounded_channel();
+        let cancel_logs = cancel.clone();
+        guard.log_task = Some(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = cancel_logs.cancelled() => break,
+                    ev = log_rx.recv() => if ev.is_none() { break; }
+                }
+            }
+        }));
+
+        let cancel_worker = cancel.clone();
+        let worker_done = Arc::new(AtomicBool::new(false));
+        let worker_done_flag = Arc::clone(&worker_done);
+        guard.task_handles.push(tokio::spawn(async move {
+            cancel_worker.cancelled().await;
+            worker_done_flag.store(true, Ordering::SeqCst);
+        }));
+
+        let seeder = Arc::new(start_p2p_seeder(
+            "0123456789abcdef0123456789abcdef01234567".to_string(),
+            dir.clone(),
+            signing_key,
+            metrics,
+            VpnRoutingContext::default(),
+            log_tx,
+        ));
+        guard.p2p_seeder = Some(seeder);
+
+        // Simulate mid-startup failure and verify full deterministic cleanup.
+        tokio::time::timeout(std::time::Duration::from_secs(5), guard.cleanup())
+            .await
+            .expect("startup guard cleanup timed out");
+
+        assert!(cancel.is_cancelled());
+        assert!(worker_done.load(Ordering::SeqCst));
+        assert!(!dir.join(".streampeer.key").exists());
+        assert!(!keyinfo.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

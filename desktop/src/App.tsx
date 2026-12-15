@@ -193,8 +193,6 @@ export function App() {
   const [viewerBaseUrl, setViewerBaseUrl] = useState("https://streampeer.pages.dev");
   const [httpPort, setHttpPort] = useState(8080);
   const [rtmpPort, setRtmpPort] = useState(11935);
-  const [rtmpUsername, setRtmpUsername] = useState("");
-  const [rtmpPassword, setRtmpPassword] = useState("");
   const [ytdlpUrl, setYtdlpUrl] = useState("");
   const [ytdlpStartTime, setYtdlpStartTime] = useState("");
   const [ytdlpQuality, setYtdlpQuality] = useState<YtdlpQuality>("720p");
@@ -595,8 +593,6 @@ export function App() {
       viewerBaseUrl: viewerBaseUrl.trim() || "https://streampeer.pages.dev",
       httpPort,
       rtmpPort,
-      rtmpUsername: rtmpUsername.trim() || undefined,
-      rtmpPassword: rtmpPassword || undefined,
       ytdlpUrl: sourceMode === "ytdlp" ? ytdlpUrl.trim() : undefined,
       ytdlpStartTime:
         sourceMode === "ytdlp" && ytdlpStartTime.trim()
@@ -660,9 +656,7 @@ export function App() {
     rateLimitBurst,
     rateLimitPerMin,
     requireVpn,
-    rtmpPassword,
     rtmpPort,
-    rtmpUsername,
     sourceMode,
     startScreencastPipe,
     viewerBaseUrl,
@@ -1181,10 +1175,6 @@ export function App() {
               onSourceModeChange={setSourceMode}
               rtmpPort={rtmpPort}
               onRtmpPortChange={setRtmpPort}
-              rtmpUsername={rtmpUsername}
-              onRtmpUsernameChange={setRtmpUsername}
-              rtmpPassword={rtmpPassword}
-              onRtmpPasswordChange={setRtmpPassword}
               ytdlpUrl={ytdlpUrl}
               onYtdlpUrlChange={setYtdlpUrl}
               ytdlpStartTime={ytdlpStartTime}

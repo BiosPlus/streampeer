@@ -1,6 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -10,8 +11,45 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     process::{Child, Command},
-    sync::mpsc,
+    sync::{mpsc, watch},
+    task::JoinHandle,
 };
+
+/// Lightweight cooperative cancellation token backed by `tokio::sync::watch`.
+#[derive(Clone)]
+pub struct CancelToken {
+    tx: Arc<watch::Sender<bool>>,
+    rx: watch::Receiver<bool>,
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        let (tx, rx) = watch::channel(false);
+        Self {
+            tx: Arc::new(tx),
+            rx,
+        }
+    }
+
+    pub fn cancel(&self) {
+        let _ = self.tx.send(true);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.rx.borrow()
+    }
+
+    pub async fn cancelled(&self) {
+        let mut rx = self.rx.clone();
+        let _ = rx.wait_for(|&v| v).await;
+    }
+}
+
+impl Default for CancelToken {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub const LOCAL_KEY_URI: &str = "streampeer://local";
 const KEY_FILE_NAME: &str = ".streampeer.key";
@@ -254,7 +292,9 @@ pub fn wipe_secret_file(path: &Path) {
 /// Redacts credentials and query/token parameters from any URLs in log strings
 /// so raw `yt-dlp` resolved CDN URLs or RTMP auth secrets never leak into logs.
 pub fn redact_log_urls(input: &str) -> String {
-    let re = Regex::new(r#"(?i)\b(https?|rtmps?|socks5h?)://[^\s'"<>]+"#).unwrap();
+    static URL_REGEX: OnceLock<Regex> = OnceLock::new();
+    let re = URL_REGEX
+        .get_or_init(|| Regex::new(r#"(?i)\b(https?|rtmps?|socks5h?)://[^\s'"<>]+"#).unwrap());
     re.replace_all(input, |caps: &regex::Captures<'_>| {
         let raw = &caps[0];
         let no_creds = crate::vpn::redact_secret_url(raw);
@@ -456,7 +496,12 @@ pub async fn start_cloudflared_tunnel(
     http_port: u16,
     proxy_url: Option<&str>,
     log_tx: mpsc::UnboundedSender<LogEvent>,
-) -> Result<(String, Child), String> {
+    cancel: CancelToken,
+) -> Result<(String, Child, JoinHandle<()>), String> {
+    static CF_URL_REGEX: OnceLock<Regex> = OnceLock::new();
+    let re = CF_URL_REGEX
+        .get_or_init(|| Regex::new(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com").unwrap());
+
     let mut cmd = Command::new(resolve_binary("cloudflared"));
     cmd.args([
         "tunnel",
@@ -479,13 +524,20 @@ pub async fn start_cloudflared_tunnel(
         .take()
         .ok_or_else(|| "cloudflared stderr unavailable".to_string())?;
     let mut lines = BufReader::new(stderr).lines();
-    let re = Regex::new(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com").unwrap();
 
     let (url_tx, url_rx) = tokio::sync::oneshot::channel::<Result<String, String>>();
     let mut url_tx_opt = Some(url_tx);
+    let cancel_err = cancel.clone();
 
-    tokio::spawn(async move {
-        while let Ok(Some(line)) = lines.next_line().await {
+    let stderr_task = tokio::spawn(async move {
+        loop {
+            let line = tokio::select! {
+                _ = cancel_err.cancelled() => break,
+                res = lines.next_line() => match res {
+                    Ok(Some(l)) => l,
+                    _ => break,
+                }
+            };
             if url_tx_opt.is_some() {
                 if let Some(m) = re.find(&line) {
                     let found = m.as_str().to_string();
@@ -512,12 +564,25 @@ pub async fn start_cloudflared_tunnel(
         }
     });
 
-    let public_url = tokio::time::timeout(Duration::from_secs(30), url_rx)
-        .await
-        .map_err(|_| "timed out waiting 30s for cloudflared URL".to_string())?
-        .map_err(|_| "cloudflared exited before producing a tunnel URL".to_string())??;
+    let wait_res = tokio::select! {
+        _ = cancel.cancelled() => Err("cancelled while starting cloudflared".to_string()),
+        res = tokio::time::timeout(Duration::from_secs(30), url_rx) => match res {
+            Ok(Ok(inner)) => inner,
+            Ok(Err(_)) => Err("cloudflared exited before producing a tunnel URL".to_string()),
+            Err(_) => Err("timed out waiting 30s for cloudflared URL".to_string()),
+        }
+    };
 
-    Ok((public_url, child))
+    match wait_res {
+        Ok(public_url) => Ok((public_url, child, stderr_task)),
+        Err(err) => {
+            stderr_task.abort();
+            let _ = stderr_task.await;
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(err)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -835,6 +900,7 @@ async fn extract_ytdlp_info_json(
     opts: &YtdlpOptions,
     hls_dir: &Path,
     log_tx: &mpsc::UnboundedSender<LogEvent>,
+    cancel: &CancelToken,
 ) -> Result<(PathBuf, bool), String> {
     let args = build_ytdlp_info_args(opts)?;
 
@@ -853,12 +919,20 @@ async fn extract_ytdlp_info_json(
     let stderr = child.stderr.take();
 
     let log_tx_err = log_tx.clone();
+    let cancel_err = cancel.clone();
     let stderr_task = tokio::spawn(async move {
         let mut last_error: Option<String> = None;
         let mut all_lines = Vec::new();
         if let Some(err) = stderr {
             let mut lines = BufReader::new(err).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            loop {
+                let line = tokio::select! {
+                    _ = cancel_err.cancelled() => break,
+                    res = lines.next_line() => match res {
+                        Ok(Some(l)) => l,
+                        _ => break,
+                    }
+                };
                 let trimmed = line.trim();
                 if !trimmed.is_empty() {
                     let redacted = redact_log_urls(trimmed);
@@ -879,15 +953,35 @@ async fn extract_ytdlp_info_json(
     });
 
     let mut stdout_buf = Vec::new();
-    stdout
-        .read_to_end(&mut stdout_buf)
-        .await
-        .map_err(|e| format!("failed reading yt-dlp metadata: {e}"))?;
+    let read_res = tokio::select! {
+        _ = cancel.cancelled() => Err("cancelled during yt-dlp metadata extraction".to_string()),
+        res = stdout.read_to_end(&mut stdout_buf) => res.map(|_| ()).map_err(|e| format!("failed reading yt-dlp metadata: {e}")),
+    };
+    if let Err(err) = read_res {
+        stderr_task.abort();
+        let _ = stderr_task.await;
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return Err(err);
+    }
 
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("failed waiting on yt-dlp metadata extraction: {e}"))?;
+    let status = tokio::select! {
+        _ = cancel.cancelled() => {
+            stderr_task.abort();
+            let _ = stderr_task.await;
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err("cancelled during yt-dlp metadata extraction".to_string());
+        }
+        res = child.wait() => match res {
+            Ok(s) => s,
+            Err(e) => {
+                stderr_task.abort();
+                let _ = stderr_task.await;
+                return Err(format!("failed waiting on yt-dlp metadata extraction: {e}"));
+            }
+        }
+    };
     let err_summary = stderr_task.await.unwrap_or_default();
 
     if !status.success() {
@@ -914,11 +1008,19 @@ fn spawn_ytdlp_stderr_logger(
     child: &mut Child,
     label: &'static str,
     log_tx: mpsc::UnboundedSender<LogEvent>,
-) {
-    if let Some(stderr) = child.stderr.take() {
+    cancel: CancelToken,
+) -> Option<JoinHandle<()>> {
+    child.stderr.take().map(|stderr| {
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            loop {
+                let line = tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    res = lines.next_line() => match res {
+                        Ok(Some(l)) => l,
+                        _ => break,
+                    }
+                };
                 let trimmed = line.trim();
                 if !trimmed.is_empty() {
                     let level = if trimmed.contains("ERROR") {
@@ -931,8 +1033,8 @@ fn spawn_ytdlp_stderr_logger(
                     let _ = log_tx.send(LogEvent::now(label, level, redact_log_urls(trimmed)));
                 }
             }
-        });
-    }
+        })
+    })
 }
 
 fn append_ffmpeg_encode_args(args: &mut Vec<String>, bitrate: &str, segment_time: u32) {
@@ -1070,7 +1172,8 @@ pub async fn spawn_ytdlp_pipeline(
     segment_time: u32,
     list_size: u32,
     log_tx: mpsc::UnboundedSender<LogEvent>,
-) -> Result<(Vec<Child>, Child), String> {
+    cancel: CancelToken,
+) -> Result<(Vec<Child>, Child, Vec<JoinHandle<()>>), String> {
     let sanitized_url = validate_ytdlp_url(&opts.url)?;
     let direct_proxy_plan = if opts.pipe_mode == "direct-url" {
         Some(plan_direct_url_proxy(opts.proxy_url.as_deref()))
@@ -1085,6 +1188,8 @@ pub async fn spawn_ytdlp_pipeline(
         _ => opts.pipe_mode.as_str(),
     };
 
+    let mut tasks: Vec<JoinHandle<()>> = Vec::new();
+
     match effective_mode {
         "direct-url" => {
             let fmt = build_single_format(opts);
@@ -1098,11 +1203,12 @@ pub async fn spawn_ytdlp_pipeline(
                 ),
             ));
 
-            let output = Command::new(resolve_binary("yt-dlp"))
-                .args(&ytdlp_args)
-                .output()
-                .await
-                .map_err(|e| format!("failed to run yt-dlp: {e}"))?;
+            let output = tokio::select! {
+                _ = cancel.cancelled() => return Err("cancelled while resolving direct URL".to_string()),
+                res = Command::new(resolve_binary("yt-dlp")).args(&ytdlp_args).output() => {
+                    res.map_err(|e| format!("failed to run yt-dlp: {e}"))?
+                }
+            };
 
             if !output.status.success() {
                 let err_msg = redact_log_urls(String::from_utf8_lossy(&output.stderr).trim());
@@ -1149,8 +1255,10 @@ pub async fn spawn_ytdlp_pipeline(
                 .spawn()
                 .map_err(|e| format!("spawn ffmpeg yt-dlp direct-url: {e}"))?;
 
-            spawn_stderr_logger(&mut ffmpeg_child, log_tx);
-            Ok((Vec::new(), ffmpeg_child))
+            if let Some(h) = spawn_stderr_logger(&mut ffmpeg_child, log_tx, cancel) {
+                tasks.push(h);
+            }
+            Ok((Vec::new(), ffmpeg_child, tasks))
         }
         "dual-pipe" => {
             let _ = log_tx.send(LogEvent::now(
@@ -1165,7 +1273,7 @@ pub async fn spawn_ytdlp_pipeline(
             ));
 
             let (info_path, has_separate_streams) =
-                extract_ytdlp_info_json(opts, hls_dir, &log_tx).await?;
+                extract_ytdlp_info_json(opts, hls_dir, &log_tx, &cancel).await?;
             let info_path_str = info_path.display().to_string();
 
             if !has_separate_streams {
@@ -1195,7 +1303,14 @@ pub async fn spawn_ytdlp_pipeline(
                     .stdout
                     .take()
                     .ok_or_else(|| "yt-dlp stdout unavailable".to_string())?;
-                spawn_ytdlp_stderr_logger(&mut ytdlp_child, "yt-dlp", log_tx.clone());
+                if let Some(h) = spawn_ytdlp_stderr_logger(
+                    &mut ytdlp_child,
+                    "yt-dlp",
+                    log_tx.clone(),
+                    cancel.clone(),
+                ) {
+                    tasks.push(h);
+                }
 
                 let mut ff_args = vec![
                     "-hide_banner".into(),
@@ -1213,27 +1328,44 @@ pub async fn spawn_ytdlp_pipeline(
                     list_size,
                 ));
 
-                let mut ffmpeg_child = Command::new(resolve_binary("ffmpeg"))
+                let mut ffmpeg_child = match Command::new(resolve_binary("ffmpeg"))
                     .args(&ff_args)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true)
                     .spawn()
-                    .map_err(|e| format!("spawn ffmpeg yt-dlp pipeline: {e}"))?;
+                {
+                    Ok(c) => c,
+                    Err(e) => {
+                        abort_and_join_tasks(tasks).await;
+                        let _ = ytdlp_child.kill().await;
+                        let _ = ytdlp_child.wait().await;
+                        return Err(format!("spawn ffmpeg yt-dlp pipeline: {e}"));
+                    }
+                };
 
-                let mut ffmpeg_stdin = ffmpeg_child
-                    .stdin
-                    .take()
-                    .ok_or_else(|| "ffmpeg stdin unavailable".to_string())?;
-                spawn_stderr_logger(&mut ffmpeg_child, log_tx);
+                let Some(mut ffmpeg_stdin) = ffmpeg_child.stdin.take() else {
+                    abort_and_join_tasks(tasks).await;
+                    let _ = ffmpeg_child.kill().await;
+                    let _ = ffmpeg_child.wait().await;
+                    let _ = ytdlp_child.kill().await;
+                    let _ = ytdlp_child.wait().await;
+                    return Err("ffmpeg stdin unavailable".to_string());
+                };
+                if let Some(h) = spawn_stderr_logger(&mut ffmpeg_child, log_tx, cancel.clone()) {
+                    tasks.push(h);
+                }
 
-                tokio::spawn(async move {
-                    let _ = tokio::io::copy(&mut ytdlp_stdout, &mut ffmpeg_stdin).await;
+                tasks.push(tokio::spawn(async move {
+                    tokio::select! {
+                        _ = cancel.cancelled() => {}
+                        _ = tokio::io::copy(&mut ytdlp_stdout, &mut ffmpeg_stdin) => {}
+                    }
                     let _ = ffmpeg_stdin.shutdown().await;
-                });
+                }));
 
-                return Ok((vec![ytdlp_child], ffmpeg_child));
+                return Ok((vec![ytdlp_child], ffmpeg_child, tasks));
             }
 
             let vid_fmt = build_dual_video_format(opts);
@@ -1288,38 +1420,57 @@ pub async fn spawn_ytdlp_pipeline(
                 .kill_on_drop(true)
                 .spawn()
                 .map_err(|e| format!("spawn yt-dlp video: {e}"))?;
-            let mut vid_stdout = vid_child
-                .stdout
-                .take()
-                .ok_or_else(|| "yt-dlp video stdout unavailable".to_string())?;
-            spawn_ytdlp_stderr_logger(&mut vid_child, "yt-dlp", log_tx.clone());
+            let Some(vid_stdout) = vid_child.stdout.take() else {
+                let _ = vid_child.kill().await;
+                let _ = vid_child.wait().await;
+                return Err("yt-dlp video stdout unavailable".to_string());
+            };
+            if let Some(h) =
+                spawn_ytdlp_stderr_logger(&mut vid_child, "yt-dlp", log_tx.clone(), cancel.clone())
+            {
+                tasks.push(h);
+            }
 
-            let mut aud_child = Command::new(resolve_binary("yt-dlp"))
+            let mut aud_child = match Command::new(resolve_binary("yt-dlp"))
                 .args(&aud_args)
                 .current_dir(hls_dir)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
-                .map_err(|e| format!("spawn yt-dlp audio: {e}"))?;
-            let mut aud_stdout = aud_child
-                .stdout
-                .take()
-                .ok_or_else(|| "yt-dlp audio stdout unavailable".to_string())?;
-            spawn_ytdlp_stderr_logger(&mut aud_child, "yt-dlp", log_tx.clone());
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    abort_and_join_tasks(tasks).await;
+                    let _ = vid_child.kill().await;
+                    let _ = vid_child.wait().await;
+                    return Err(format!("spawn yt-dlp audio: {e}"));
+                }
+            };
+            let Some(aud_stdout) = aud_child.stdout.take() else {
+                abort_and_join_tasks(tasks).await;
+                let _ = vid_child.kill().await;
+                let _ = vid_child.wait().await;
+                let _ = aud_child.kill().await;
+                let _ = aud_child.wait().await;
+                return Err("yt-dlp audio stdout unavailable".to_string());
+            };
+            if let Some(h) =
+                spawn_ytdlp_stderr_logger(&mut aud_child, "yt-dlp", log_tx.clone(), cancel.clone())
+            {
+                tasks.push(h);
+            }
 
-            tokio::spawn(async move {
-                if let Ok((mut stream, _)) = vid_listener.accept().await {
-                    let _ = tokio::io::copy(&mut vid_stdout, &mut stream).await;
-                    let _ = stream.shutdown().await;
-                }
-            });
-            tokio::spawn(async move {
-                if let Ok((mut stream, _)) = aud_listener.accept().await {
-                    let _ = tokio::io::copy(&mut aud_stdout, &mut stream).await;
-                    let _ = stream.shutdown().await;
-                }
-            });
+            tasks.push(spawn_tcp_pipe_bridge(
+                vid_listener,
+                vid_stdout,
+                cancel.clone(),
+            ));
+            tasks.push(spawn_tcp_pipe_bridge(
+                aud_listener,
+                aud_stdout,
+                cancel.clone(),
+            ));
 
             let mut ff_args = vec![
                 "-hide_banner".into(),
@@ -1344,16 +1495,28 @@ pub async fn spawn_ytdlp_pipeline(
                 list_size,
             ));
 
-            let mut ffmpeg_child = Command::new(resolve_binary("ffmpeg"))
+            let mut ffmpeg_child = match Command::new(resolve_binary("ffmpeg"))
                 .args(&ff_args)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
-                .map_err(|e| format!("spawn ffmpeg dual-pipe pipeline: {e}"))?;
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    abort_and_join_tasks(tasks).await;
+                    let _ = vid_child.kill().await;
+                    let _ = vid_child.wait().await;
+                    let _ = aud_child.kill().await;
+                    let _ = aud_child.wait().await;
+                    return Err(format!("spawn ffmpeg dual-pipe pipeline: {e}"));
+                }
+            };
 
-            spawn_stderr_logger(&mut ffmpeg_child, log_tx);
-            Ok((vec![vid_child, aud_child], ffmpeg_child))
+            if let Some(h) = spawn_stderr_logger(&mut ffmpeg_child, log_tx, cancel) {
+                tasks.push(h);
+            }
+            Ok((vec![vid_child, aud_child], ffmpeg_child, tasks))
         }
         _ => {
             // "single-pipe" (default fallback)
@@ -1380,11 +1543,19 @@ pub async fn spawn_ytdlp_pipeline(
                 .spawn()
                 .map_err(|e| format!("spawn yt-dlp: {e}"))?;
 
-            let mut ytdlp_stdout = ytdlp_child
-                .stdout
-                .take()
-                .ok_or_else(|| "yt-dlp stdout unavailable".to_string())?;
-            spawn_ytdlp_stderr_logger(&mut ytdlp_child, "yt-dlp", log_tx.clone());
+            let Some(mut ytdlp_stdout) = ytdlp_child.stdout.take() else {
+                let _ = ytdlp_child.kill().await;
+                let _ = ytdlp_child.wait().await;
+                return Err("yt-dlp stdout unavailable".to_string());
+            };
+            if let Some(h) = spawn_ytdlp_stderr_logger(
+                &mut ytdlp_child,
+                "yt-dlp",
+                log_tx.clone(),
+                cancel.clone(),
+            ) {
+                tasks.push(h);
+            }
 
             let mut ff_args = vec![
                 "-hide_banner".into(),
@@ -1402,28 +1573,78 @@ pub async fn spawn_ytdlp_pipeline(
                 list_size,
             ));
 
-            let mut ffmpeg_child = Command::new(resolve_binary("ffmpeg"))
+            let mut ffmpeg_child = match Command::new(resolve_binary("ffmpeg"))
                 .args(&ff_args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
-                .map_err(|e| format!("spawn ffmpeg yt-dlp pipeline: {e}"))?;
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    abort_and_join_tasks(tasks).await;
+                    let _ = ytdlp_child.kill().await;
+                    let _ = ytdlp_child.wait().await;
+                    return Err(format!("spawn ffmpeg yt-dlp pipeline: {e}"));
+                }
+            };
 
-            let mut ffmpeg_stdin = ffmpeg_child
-                .stdin
-                .take()
-                .ok_or_else(|| "ffmpeg stdin unavailable".to_string())?;
-            spawn_stderr_logger(&mut ffmpeg_child, log_tx);
+            let Some(mut ffmpeg_stdin) = ffmpeg_child.stdin.take() else {
+                abort_and_join_tasks(tasks).await;
+                let _ = ffmpeg_child.kill().await;
+                let _ = ffmpeg_child.wait().await;
+                let _ = ytdlp_child.kill().await;
+                let _ = ytdlp_child.wait().await;
+                return Err("ffmpeg stdin unavailable".to_string());
+            };
+            if let Some(h) = spawn_stderr_logger(&mut ffmpeg_child, log_tx, cancel.clone()) {
+                tasks.push(h);
+            }
 
-            tokio::spawn(async move {
-                let _ = tokio::io::copy(&mut ytdlp_stdout, &mut ffmpeg_stdin).await;
+            tasks.push(tokio::spawn(async move {
+                tokio::select! {
+                    _ = cancel.cancelled() => {}
+                    _ = tokio::io::copy(&mut ytdlp_stdout, &mut ffmpeg_stdin) => {}
+                }
                 let _ = ffmpeg_stdin.shutdown().await;
-            });
+            }));
 
-            Ok((vec![ytdlp_child], ffmpeg_child))
+            Ok((vec![ytdlp_child], ffmpeg_child, tasks))
         }
+    }
+}
+
+fn spawn_tcp_pipe_bridge<R>(
+    listener: TcpListener,
+    mut reader: R,
+    cancel: CancelToken,
+) -> JoinHandle<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = cancel.cancelled() => {}
+            res = listener.accept() => {
+                if let Ok((mut stream, _)) = res {
+                    tokio::select! {
+                        _ = cancel.cancelled() => {}
+                        _ = tokio::io::copy(&mut reader, &mut stream) => {}
+                    }
+                    let _ = stream.shutdown().await;
+                }
+            }
+        }
+    })
+}
+
+async fn abort_and_join_tasks(tasks: Vec<JoinHandle<()>>) {
+    for h in &tasks {
+        h.abort();
+    }
+    for h in tasks {
+        let _ = h.await;
     }
 }
 
@@ -1458,20 +1679,31 @@ fn common_hls_output_args(
     ]
 }
 
-fn spawn_stderr_logger(child: &mut Child, log_tx: mpsc::UnboundedSender<LogEvent>) {
-    if let Some(stderr) = child.stderr.take() {
+fn spawn_stderr_logger(
+    child: &mut Child,
+    log_tx: mpsc::UnboundedSender<LogEvent>,
+    cancel: CancelToken,
+) -> Option<JoinHandle<()>> {
+    child.stderr.take().map(|stderr| {
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            loop {
+                let line = tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    res = lines.next_line() => match res {
+                        Ok(Some(l)) => l,
+                        _ => break,
+                    }
+                };
                 if !line.trim().is_empty() {
                     let _ = log_tx.send(LogEvent::now("ffmpeg", "warn", redact_log_urls(&line)));
                 }
             }
-        });
-    }
+        })
+    })
 }
 
-/// Spawns FFmpeg in local RTMP listen mode (`-c copy`) with optional path auth token.
+/// Spawns FFmpeg in local RTMP listen mode (`-c copy`).
 pub fn spawn_rtmp_ffmpeg(
     rtmp_listen_url: &str,
     hls_dir: &Path,
@@ -1479,7 +1711,8 @@ pub fn spawn_rtmp_ffmpeg(
     segment_time: u32,
     list_size: u32,
     log_tx: mpsc::UnboundedSender<LogEvent>,
-) -> Result<Child, String> {
+    cancel: CancelToken,
+) -> Result<(Child, Option<JoinHandle<()>>), String> {
     let mut args = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
@@ -1506,9 +1739,157 @@ pub fn spawn_rtmp_ffmpeg(
         .spawn()
         .map_err(|e| format!("spawn ffmpeg rtmp listener: {e}"))?;
 
-    spawn_stderr_logger(&mut child, log_tx);
-    Ok(child)
+    let stderr_task = spawn_stderr_logger(&mut child, log_tx, cancel);
+    Ok((child, stderr_task))
 }
+
+/// Supervises the FFmpeg RTMP listener (`-listen 1`) in a cancellable auto-rearm loop,
+/// matching `host/internal/rtmp/remuxer.go`: when OBS disconnects and FFmpeg exits before
+/// `cancel` is signalled, waits briefly (500 ms) and re-arms FFmpeg so OBS can reconnect
+/// without restarting the broadcast session.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_rtmp_rearm_loop(
+    initial_child: Child,
+    initial_stderr: Option<JoinHandle<()>>,
+    rtmp_listen_url: String,
+    hls_dir: PathBuf,
+    keyinfo_path: PathBuf,
+    segment_time: u32,
+    list_size: u32,
+    log_tx: mpsc::UnboundedSender<LogEvent>,
+    cancel: CancelToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        run_rtmp_rearm_loop_with(
+            Some((initial_child, initial_stderr)),
+            Duration::from_millis(500),
+            log_tx,
+            cancel,
+            move |ltx, tok| {
+                spawn_rtmp_ffmpeg(
+                    &rtmp_listen_url,
+                    &hls_dir,
+                    &keyinfo_path,
+                    segment_time,
+                    list_size,
+                    ltx.clone(),
+                    tok.clone(),
+                )
+            },
+        )
+        .await;
+    })
+}
+
+async fn run_rtmp_rearm_loop_with<F>(
+    mut current: Option<(Child, Option<JoinHandle<()>>)>,
+    rearm_delay: Duration,
+    log_tx: mpsc::UnboundedSender<LogEvent>,
+    cancel: CancelToken,
+    mut spawn_fn: F,
+) where
+    F: FnMut(
+        &mpsc::UnboundedSender<LogEvent>,
+        &CancelToken,
+    ) -> Result<(Child, Option<JoinHandle<()>>), String>,
+{
+    loop {
+        if cancel.is_cancelled() {
+            if let Some((mut child, stderr_handle)) = current.take() {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                if let Some(h) = stderr_handle {
+                    h.abort();
+                    let _ = h.await;
+                }
+            }
+            return;
+        }
+
+        if let Some((mut child, mut stderr_handle)) = current.take() {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    if let Some(h) = stderr_handle.take() {
+                        h.abort();
+                        let _ = h.await;
+                    }
+                    return;
+                }
+                res = child.wait() => {
+                    if let Some(h) = stderr_handle.take() {
+                        let _ = h.await;
+                    }
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    match res {
+                        Ok(status) if status.success() => {
+                            let _ = log_tx.send(LogEvent::now(
+                                "ffmpeg",
+                                "info",
+                                format!(
+                                    "RTMP stream ended cleanly — re-arming listener in {}ms…",
+                                    rearm_delay.as_millis()
+                                ),
+                            ));
+                        }
+                        Ok(status) => {
+                            let _ = log_tx.send(LogEvent::now(
+                                "ffmpeg",
+                                "warn",
+                                format!(
+                                    "RTMP ffmpeg exited ({status}) — re-arming listener in {}ms…",
+                                    rearm_delay.as_millis()
+                                ),
+                            ));
+                        }
+                        Err(e) => {
+                            let _ = log_tx.send(LogEvent::now(
+                                "ffmpeg",
+                                "warn",
+                                format!(
+                                    "RTMP ffmpeg wait failed ({e}) — re-arming listener in {}ms…",
+                                    rearm_delay.as_millis()
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep(rearm_delay) => {}
+            }
+        }
+
+        match spawn_fn(&log_tx, &cancel) {
+            Ok((next_child, next_stderr)) => {
+                current = Some((next_child, next_stderr));
+                let _ = log_tx.send(LogEvent::now(
+                    "host",
+                    "info",
+                    "RTMP listener re-armed — ready for OBS reconnect.",
+                ));
+            }
+            Err(e) => {
+                let _ = log_tx.send(LogEvent::now(
+                    "ffmpeg",
+                    "error",
+                    format!("Failed to re-arm RTMP ffmpeg ({e}); retrying in 1s…"),
+                ));
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+            }
+        }
+    }
+}
+
+pub type ScreencastSpawn = (Child, mpsc::Sender<Vec<u8>>, Vec<JoinHandle<()>>);
 
 /// Spawns FFmpeg reading MediaRecorder WebM/H.264 bytes from stdin (`pipe:0`)
 /// fed by the WebView's `getDisplayMedia` screencast WebSocket.
@@ -1518,7 +1899,8 @@ pub fn spawn_screencast_ffmpeg(
     segment_time: u32,
     list_size: u32,
     log_tx: mpsc::UnboundedSender<LogEvent>,
-) -> Result<(Child, mpsc::Sender<Vec<u8>>), String> {
+    cancel: CancelToken,
+) -> Result<ScreencastSpawn, String> {
     let keyframe_sec = (segment_time / 2).max(2);
     let mut args = vec![
         "-hide_banner".into(),
@@ -1575,23 +1957,38 @@ pub fn spawn_screencast_ffmpeg(
         .spawn()
         .map_err(|e| format!("spawn ffmpeg screencast pipeline: {e}"))?;
 
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "ffmpeg stdin unavailable".to_string())?;
-    spawn_stderr_logger(&mut child, log_tx.clone());
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.start_kill();
+        return Err("ffmpeg stdin unavailable".to_string());
+    };
+    let mut tasks = Vec::new();
+    if let Some(h) = spawn_stderr_logger(&mut child, log_tx, cancel.clone()) {
+        tasks.push(h);
+    }
 
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
-    tokio::spawn(async move {
-        while let Some(chunk) = rx.recv().await {
-            if stdin.write_all(&chunk).await.is_err() {
+    let cancel_writer = cancel;
+    tasks.push(tokio::spawn(async move {
+        loop {
+            let chunk = tokio::select! {
+                _ = cancel_writer.cancelled() => break,
+                maybe = rx.recv() => match maybe {
+                    Some(c) => c,
+                    None => break,
+                }
+            };
+            let write_res = tokio::select! {
+                _ = cancel_writer.cancelled() => break,
+                res = stdin.write_all(&chunk) => res,
+            };
+            if write_res.is_err() {
                 break;
             }
         }
         let _ = stdin.shutdown().await;
-    });
+    }));
 
-    Ok((child, tx))
+    Ok((child, tx, tasks))
 }
 
 #[cfg(test)]
@@ -2059,5 +2456,124 @@ mod tests {
         );
         assert!(!no_proxy_args.iter().any(|a| a == "-http_proxy"));
         assert!(no_proxy_envs.is_empty());
+    }
+
+    #[test]
+    fn redact_log_urls_reuses_compiled_regex_across_calls() {
+        let first = redact_log_urls("GET https://user:pw@cdn.example.com/a.ts?exp=999&sig=xyz");
+        let second = redact_log_urls(
+            "Push rtmps://obs:secret@127.0.0.1:1935/live/key and socks5h://u:p@127.0.0.1:1080",
+        );
+        assert_eq!(first, "GET https://***@cdn.example.com/a.ts?<redacted>");
+        assert_eq!(
+            second,
+            "Push rtmps://***@127.0.0.1:1935/live/key and socks5h://***@127.0.0.1:1080"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_token_wakes_waiters_and_handles_pre_cancelled_calls() {
+        let token = CancelToken::new();
+        assert!(!token.is_cancelled());
+
+        let t1 = token.clone();
+        let t2 = token.clone();
+        let h1 = tokio::spawn(async move {
+            t1.cancelled().await;
+        });
+        let h2 = tokio::spawn(async move {
+            t2.cancelled().await;
+        });
+
+        tokio::task::yield_now().await;
+        token.cancel();
+        assert!(token.is_cancelled());
+
+        tokio::time::timeout(Duration::from_secs(2), h1)
+            .await
+            .expect("waiter 1 timed out")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), h2)
+            .await
+            .expect("waiter 2 timed out")
+            .unwrap();
+
+        // Calling cancelled() after cancel() returns immediately
+        tokio::time::timeout(Duration::from_millis(200), token.cancelled())
+            .await
+            .expect("post-cancel call should resolve immediately");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rtmp_rearm_loop_rearms_on_exit_and_stops_on_cancel() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+        let rearmed_notify = Arc::new(tokio::sync::Notify::new());
+        let (log_tx, _log_rx) = mpsc::unbounded_channel();
+        let cancel = CancelToken::new();
+
+        let initial = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        spawn_count.fetch_add(1, Ordering::SeqCst);
+
+        let count_for_loop = Arc::clone(&spawn_count);
+        let notify_for_loop = Arc::clone(&rearmed_notify);
+        let cancel_for_loop = cancel.clone();
+        let handle = tokio::spawn(async move {
+            run_rtmp_rearm_loop_with(
+                Some((initial, None)),
+                Duration::from_millis(20),
+                log_tx,
+                cancel_for_loop,
+                move |_ltx, _tok| {
+                    let n = count_for_loop.fetch_add(1, Ordering::SeqCst) + 1;
+                    let script = if n >= 3 {
+                        notify_for_loop.notify_one();
+                        "sleep 30"
+                    } else {
+                        "exit 0"
+                    };
+                    let child = Command::new("/bin/sh")
+                        .args(["-c", script])
+                        .kill_on_drop(true)
+                        .spawn()
+                        .map_err(|e| e.to_string())?;
+                    Ok((child, None))
+                },
+            )
+            .await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(3), rearmed_notify.notified())
+            .await
+            .expect("RTMP loop did not re-arm 3 times");
+        cancel.cancel();
+
+        tokio::time::timeout(Duration::from_secs(3), handle)
+            .await
+            .expect("RTMP re-arm loop did not stop after cancel")
+            .unwrap();
+        assert!(spawn_count.load(Ordering::SeqCst) >= 3);
+    }
+
+    #[tokio::test]
+    async fn tcp_pipe_bridge_exits_immediately_on_cancel_without_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cancel = CancelToken::new();
+        let (_tx, rx) = tokio::io::duplex(64);
+
+        let bridge = spawn_tcp_pipe_bridge(listener, rx, cancel.clone());
+        tokio::task::yield_now().await;
+        cancel.cancel();
+
+        tokio::time::timeout(Duration::from_secs(1), bridge)
+            .await
+            .expect("TCP pipe bridge hung waiting on accept() after cancel")
+            .unwrap();
     }
 }

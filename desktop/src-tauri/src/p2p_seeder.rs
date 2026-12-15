@@ -15,7 +15,7 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::{
-    sync::{mpsc, oneshot, Mutex, RwLock},
+    sync::{mpsc, Mutex, RwLock},
     task::JoinHandle,
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
@@ -32,7 +32,7 @@ use webrtc::{
 use crate::{
     crypto::sign_manifest,
     origin::OriginMetrics,
-    pipeline::LogEvent,
+    pipeline::{CancelToken, LogEvent},
     vpn::{connect_tcp_via_proxy, ProxySettings, VpnRoutingContext},
 };
 
@@ -93,6 +93,7 @@ struct SeederShared {
     signing_key: Arc<SigningKey>,
     metrics: Arc<OriginMetrics>,
     log_tx: mpsc::UnboundedSender<LogEvent>,
+    cancel: CancelToken,
     latest_manifest: RwLock<Option<ManifestSnapshot>>,
     open_channels: Mutex<HashMap<String, Arc<RTCDataChannel>>>,
     peer_connections: Mutex<HashMap<String, Arc<RTCPeerConnection>>>,
@@ -101,8 +102,7 @@ struct SeederShared {
 }
 
 pub struct RunningP2PSeeder {
-    shutdown_tx: Option<oneshot::Sender<()>>,
-    tasks: Vec<JoinHandle<()>>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
     shared: Arc<SeederShared>,
 }
 
@@ -111,13 +111,20 @@ impl RunningP2PSeeder {
         self.shared.connected_count.load(Ordering::Relaxed)
     }
 
-    pub async fn stop(mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-        for t in self.tasks.drain(..) {
+    pub async fn stop(&self) {
+        self.shared.cancel.cancel();
+
+        let tasks: Vec<JoinHandle<()>> = {
+            let mut guard = self.tasks.lock().await;
+            guard.drain(..).collect()
+        };
+        for t in &tasks {
             t.abort();
         }
+        for t in tasks {
+            let _ = t.await;
+        }
+
         let pcs: Vec<Arc<RTCPeerConnection>> = {
             let mut map = self.shared.peer_connections.lock().await;
             map.drain().map(|(_, v)| v).collect()
@@ -130,6 +137,7 @@ impl RunningP2PSeeder {
             map.drain().map(|(_, v)| v).collect()
         };
         for o in offers {
+            let _ = o.dc.close().await;
             let _ = o.pc.close().await;
         }
         self.shared.open_channels.lock().await.clear();
@@ -272,6 +280,7 @@ pub fn start_p2p_seeder(
         ));
     }
 
+    let cancel = CancelToken::new();
     let shared = Arc::new(SeederShared {
         api,
         proxy: vpn.proxy,
@@ -282,6 +291,7 @@ pub fn start_p2p_seeder(
         signing_key: Arc::new(signing_key),
         metrics,
         log_tx,
+        cancel,
         latest_manifest: RwLock::new(None),
         open_channels: Mutex::new(HashMap::new()),
         peer_connections: Mutex::new(HashMap::new()),
@@ -289,7 +299,6 @@ pub fn start_p2p_seeder(
         connected_count: AtomicUsize::new(0),
     });
 
-    let (shutdown_tx, _) = oneshot::channel::<()>();
     let mut tasks = Vec::new();
 
     // Task 1: Watch /dev/shm/.../stream.m3u8, sign with Ed25519, and push to all WebRTC peers
@@ -299,7 +308,10 @@ pub fn start_p2p_seeder(
         let mut last_seq: Option<u64> = None;
         let mut last_text = String::new();
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = shared_manifest.cancel.cancelled() => break,
+                _ = interval.tick() => {}
+            }
             let manifest_path = shared_manifest.hls_dir.join("stream.m3u8");
             let Ok(bytes) = tokio::fs::read(&manifest_path).await else {
                 continue;
@@ -337,6 +349,9 @@ pub fn start_p2p_seeder(
                 .cloned()
                 .collect();
             for dc in channels {
+                if shared_manifest.cancel.is_cancelled() {
+                    break;
+                }
                 let _ = dc.send_text(msg.clone()).await;
             }
         }
@@ -351,8 +366,7 @@ pub fn start_p2p_seeder(
     }
 
     RunningP2PSeeder {
-        shutdown_tx: Some(shutdown_tx),
-        tasks,
+        tasks: Mutex::new(tasks),
         shared,
     }
 }
@@ -399,7 +413,14 @@ async fn connect_tracker_ws(
 
 async fn tracker_loop(tracker_url: &'static str, shared: Arc<SeederShared>) {
     loop {
-        match connect_tracker_ws(tracker_url, shared.proxy.as_ref()).await {
+        if shared.cancel.is_cancelled() {
+            return;
+        }
+        let ws_res = tokio::select! {
+            _ = shared.cancel.cancelled() => return,
+            res = connect_tracker_ws(tracker_url, shared.proxy.as_ref()) => res,
+        };
+        match ws_res {
             Ok(ws_stream) => {
                 let _ = shared.log_tx.send(LogEvent::now(
                     "host",
@@ -423,6 +444,7 @@ async fn tracker_loop(tracker_url: &'static str, shared: Arc<SeederShared>) {
 
                 loop {
                     tokio::select! {
+                        _ = shared.cancel.cancelled() => return,
                         _ = announce_tick.tick() => {
                             if send_announce(tracker_url, &ws_write, &shared).await.is_err() {
                                 break;
@@ -434,7 +456,11 @@ async fn tracker_loop(tracker_url: &'static str, shared: Arc<SeederShared>) {
                                     let ws_w = Arc::clone(&ws_write);
                                     let sh = Arc::clone(&shared);
                                     tokio::spawn(async move {
-                                        handle_tracker_message(&txt, ws_w, sh).await;
+                                        let cancel = sh.cancel.clone();
+                                        tokio::select! {
+                                            _ = cancel.cancelled() => {}
+                                            _ = handle_tracker_message(&txt, ws_w, sh) => {}
+                                        }
                                     });
                                 }
                                 Some(Ok(WsMessage::Ping(p))) => {
@@ -456,7 +482,10 @@ async fn tracker_loop(tracker_url: &'static str, shared: Arc<SeederShared>) {
                 ));
             }
         }
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::select! {
+            _ = shared.cancel.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+        }
     }
 }
 
@@ -511,6 +540,9 @@ where
     let count = OFFER_BATCH_SIZE.min(slots);
 
     for _ in 0..count {
+        if shared.cancel.is_cancelled() {
+            break;
+        }
         let Ok(pc) = create_peer_connection(shared).await else {
             continue;
         };
@@ -532,6 +564,11 @@ where
             let _ = pc.close().await;
             continue;
         };
+        if shared.cancel.is_cancelled() {
+            let _ = dc.close().await;
+            let _ = pc.close().await;
+            break;
+        }
 
         let offer_id = random_offer_id();
         shared.pending_offers.lock().await.insert(
@@ -637,6 +674,10 @@ where
         let Ok(pc) = create_peer_connection(&shared).await else {
             return;
         };
+        if shared.cancel.is_cancelled() {
+            let _ = pc.close().await;
+            return;
+        }
 
         let remote_id = remote_peer_id.to_string();
         shared
@@ -841,7 +882,11 @@ fn attach_data_channel(dc: Arc<RTCDataChannel>, remote_id: String, shared: Arc<S
             };
 
             tokio::spawn(async move {
-                serve_file_over_dc(dc, sh, req_id, file).await;
+                let cancel = sh.cancel.clone();
+                tokio::select! {
+                    _ = cancel.cancelled() => {}
+                    _ = serve_file_over_dc(dc, sh, req_id, file) => {}
+                }
             });
         })
     }));
@@ -899,7 +944,13 @@ async fn serve_file_over_dc(
 
     for chunk in data.chunks(CHUNK_SIZE) {
         while dc.buffered_amount().await > MAX_BUFFERED_AMOUNT {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::select! {
+                _ = shared.cancel.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+        if shared.cancel.is_cancelled() {
+            return;
         }
         let mut frame = Vec::with_capacity(4 + chunk.len());
         frame.extend_from_slice(&req_id.to_le_bytes());
@@ -950,5 +1001,41 @@ mod tests {
         assert!(unfiltered_lan.contains("192.168.1.42"));
         assert!(!unfiltered_lan.contains("abcdef.local"));
         assert!(unfiltered_lan.contains("203.0.113.10"));
+    }
+
+    #[tokio::test]
+    async fn stop_works_while_another_arc_clone_is_alive() {
+        let dir =
+            std::env::temp_dir().join(format!("streampeer-p2p-stop-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let signing_key = crate::crypto::generate_manifest_signer();
+        let metrics = Arc::new(OriginMetrics::new(60, 10));
+        let (log_tx, _log_rx) = mpsc::unbounded_channel();
+
+        let seeder = Arc::new(start_p2p_seeder(
+            "0123456789abcdef0123456789abcdef01234567".to_string(),
+            dir.clone(),
+            signing_key,
+            metrics,
+            VpnRoutingContext::default(),
+            log_tx,
+        ));
+
+        // Simulate stats_task holding a cloned Arc while stop() is called.
+        let stats_clone = Arc::clone(&seeder);
+        tokio::time::timeout(Duration::from_secs(5), seeder.stop())
+            .await
+            .expect("P2PSeeder::stop(&self) timed out");
+
+        assert!(seeder.shared.cancel.is_cancelled());
+        assert!(seeder.tasks.lock().await.is_empty());
+        assert_eq!(seeder.connected_peers(), 0);
+
+        // Calling stop() on the surviving Arc clone is also safe and idempotent.
+        stats_clone.stop().await;
+        assert_eq!(stats_clone.connected_peers(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -71,10 +71,6 @@ interface BroadcastSourceTabProps {
   onSourceModeChange: (mode: SourceMode) => void;
   rtmpPort: number;
   onRtmpPortChange: (port: number) => void;
-  rtmpUsername: string;
-  onRtmpUsernameChange: (username: string) => void;
-  rtmpPassword: string;
-  onRtmpPasswordChange: (password: string) => void;
   ytdlpUrl: string;
   onYtdlpUrlChange: (url: string) => void;
   ytdlpStartTime: string;
@@ -142,10 +138,6 @@ export function BroadcastSourceTab({
   onSourceModeChange,
   rtmpPort,
   onRtmpPortChange,
-  rtmpUsername,
-  onRtmpUsernameChange,
-  rtmpPassword,
-  onRtmpPasswordChange,
   ytdlpUrl,
   onYtdlpUrlChange,
   ytdlpStartTime,
@@ -169,7 +161,6 @@ export function BroadcastSourceTab({
   onStopScreenCapture,
 }: BroadcastSourceTabProps) {
   const [showPassphrase, setShowPassphrase] = useState(false);
-  const [showRtmpPassword, setShowRtmpPassword] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -178,8 +169,6 @@ export function BroadcastSourceTab({
   const segTimeId = useId();
   const listSizeId = useId();
   const rtmpPortId = useId();
-  const rtmpUserId = useId();
-  const rtmpPassId = useId();
   const ytdlpUrlId = useId();
   const ytdlpStartId = useId();
 
@@ -207,7 +196,7 @@ export function BroadcastSourceTab({
   const effectiveRtmpUrl =
     isRunning && session?.rtmpIngestUrl
       ? session.rtmpIngestUrl
-      : buildRtmpUrl(rtmpPort, rtmpUsername, rtmpPassword);
+      : buildRtmpUrl(rtmpPort);
   const ffmpegCommand = buildFfmpegPipeCommand(effectiveRtmpUrl);
 
   return (
@@ -745,59 +734,13 @@ export function BroadcastSourceTab({
                     className="font-mono tabular-nums"
                   />
                 </div>
-                <div>
-                  <label
-                    htmlFor={rtmpUserId}
-                    className="mb-1.5 block text-xs font-medium text-zinc-300"
-                  >
-                    Username (optional)
-                  </label>
-                  <Input
-                    id={rtmpUserId}
-                    type="text"
-                    value={rtmpUsername}
-                    onChange={(e) => onRtmpUsernameChange(e.target.value)}
-                    disabled={isRunning || isBusy}
-                    placeholder="stream"
-                    autoComplete="off"
-                    className="font-mono"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor={rtmpPassId}
-                    className="mb-1.5 block text-xs font-medium text-zinc-300"
-                  >
-                    Password (optional)
-                  </label>
-                  <div className="relative">
-                    <Input
-                      id={rtmpPassId}
-                      type={showRtmpPassword ? "text" : "password"}
-                      value={rtmpPassword}
-                      onChange={(e) => onRtmpPasswordChange(e.target.value)}
-                      disabled={isRunning || isBusy}
-                      placeholder="Optional ingest secret"
-                      autoComplete="off"
-                      className="pr-9 font-mono"
-                    />
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => setShowRtmpPassword((v) => !v)}
-                      aria-label={
-                        showRtmpPassword ? "Hide RTMP password" : "Show RTMP password"
-                      }
-                      className="absolute inset-y-0 right-0.5 my-auto size-8 text-zinc-400 hover:text-zinc-100"
-                    >
-                      {showRtmpPassword ? (
-                        <EyeOff className="size-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="size-4" aria-hidden="true" />
-                      )}
-                    </Button>
-                  </div>
+                <div className="flex items-end sm:col-span-2">
+                  <p className="rounded-md border border-border/70 bg-zinc-950/60 px-3 py-2 text-xs text-muted-foreground">
+                    Binds strictly to loopback{" "}
+                    <code className="font-mono text-zinc-200">127.0.0.1</code>{" "}
+                    (local-only ingest without RTMP credential auth) and
+                    automatically re-arms if OBS disconnects and reconnects.
+                  </p>
                 </div>
               </div>
 

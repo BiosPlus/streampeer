@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    io::SeekFrom,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
@@ -23,7 +24,11 @@ use ed25519_dalek::SigningKey;
 use futures_util::StreamExt;
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt},
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
 
 use crate::crypto::sign_manifest;
 
@@ -115,7 +120,7 @@ impl OriginMetrics {
 
     pub fn allow(&self, ip: &str, is_manifest: bool) -> bool {
         let now = Instant::now();
-        let mut map = self.ip_table.lock().unwrap();
+        let mut map = self.ip_table.lock().unwrap_or_else(|e| e.into_inner());
         let entry = map.entry(ip.to_string()).or_insert_with(|| IpState {
             segment_bucket: TokenBucket::new(
                 f64::from(self.seg_rate_per_min) / 60.0,
@@ -132,7 +137,7 @@ impl OriginMetrics {
         }
     }
 
-    pub fn sample_snapshot(&self, hls_dir: &Path, running: bool) -> BroadcasterStats {
+    pub async fn sample_snapshot(&self, hls_dir: &Path, running: bool) -> BroadcasterStats {
         let total_bytes = self.bytes_sent_total.load(Ordering::Relaxed);
         let prev = self.prev_sample_bytes.swap(total_bytes, Ordering::Relaxed);
         let delta = total_bytes.saturating_sub(prev);
@@ -140,14 +145,14 @@ impl OriginMetrics {
 
         let now = Instant::now();
         let active_peers = {
-            let mut map = self.ip_table.lock().unwrap();
+            let mut map = self.ip_table.lock().unwrap_or_else(|e| e.into_inner());
             map.retain(|_, v| now.duration_since(v.last_seen) < Duration::from_secs(300));
             map.values()
                 .filter(|v| now.duration_since(v.last_seen) < Duration::from_secs(30))
                 .count()
         };
 
-        let (ram_disk_bytes, segment_count) = inspect_hls_dir(hls_dir);
+        let (ram_disk_bytes, segment_count) = inspect_hls_dir(hls_dir).await;
 
         BroadcasterStats {
             running,
@@ -165,14 +170,14 @@ impl OriginMetrics {
     }
 }
 
-fn inspect_hls_dir(dir: &Path) -> (u64, usize) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+async fn inspect_hls_dir(dir: &Path) -> (u64, usize) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
         return (0, 0);
     };
     let mut total = 0u64;
     let mut segs = 0usize;
-    for entry in entries.flatten() {
-        if let Ok(meta) = entry.metadata() {
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if let Ok(meta) = entry.metadata().await {
             if meta.is_file() {
                 total += meta.len();
                 if let Some(name) = entry.file_name().to_str() {
@@ -196,10 +201,26 @@ struct ServerState {
 }
 
 pub struct RunningOrigin {
-    pub shutdown_tx: oneshot::Sender<()>,
+    pub shutdown_tx: Option<oneshot::Sender<()>>,
+    pub server_task: Option<JoinHandle<()>>,
     pub metrics: Arc<OriginMetrics>,
     pub screencast_tx: Arc<Mutex<Option<mpsc::Sender<Vec<u8>>>>>,
     pub screencast_token: String,
+}
+
+impl RunningOrigin {
+    pub fn signal_shutdown(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+
+    pub async fn stop(mut self) {
+        self.signal_shutdown();
+        if let Some(task) = self.server_task.take() {
+            let _ = task.await;
+        }
+    }
 }
 
 fn generate_screencast_token() -> String {
@@ -227,11 +248,7 @@ pub async fn start_origin_server(
         screencast_token: screencast_token.clone(),
     };
 
-    let app = Router::new()
-        .route("/healthz", get(|| async { "ok\n" }))
-        .route("/_screencast", get(ws_screencast_handler))
-        .route("/{filename}", get(serve_hls_file).options(cors_preflight))
-        .with_state(state);
+    let app = build_origin_router(state);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)
@@ -240,7 +257,7 @@ pub async fn start_origin_server(
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
-    tokio::spawn(async move {
+    let server_task = tokio::spawn(async move {
         let _ = axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -252,11 +269,20 @@ pub async fn start_origin_server(
     });
 
     Ok(RunningOrigin {
-        shutdown_tx,
+        shutdown_tx: Some(shutdown_tx),
+        server_task: Some(server_task),
         metrics,
         screencast_tx,
         screencast_token,
     })
+}
+
+fn build_origin_router(state: ServerState) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok\n" }))
+        .route("/_screencast", get(ws_screencast_handler))
+        .route("/{filename}", get(serve_hls_file).options(cors_preflight))
+        .with_state(state)
 }
 
 async fn cors_preflight() -> Response {
@@ -387,6 +413,100 @@ pub fn is_host_preview_request(remote: SocketAddr, headers: &HeaderMap) -> bool 
         || trimmed.eq_ignore_ascii_case("http://127.0.0.1:1420")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteRangeOutcome {
+    Satisfiable { start: u64, end: u64 },
+    Unsatisfiable,
+    Ignore,
+}
+
+fn parse_ascii_u64(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u64>().ok()
+}
+
+/// Parses a single HTTP `Range: bytes=...` header (RFC 9110 §14.1.2) against `total` bytes.
+/// Supports `bytes=start-end`, `bytes=start-`, and `bytes=-suffix`.
+pub fn parse_byte_range(header_val: &str, total: u64) -> ByteRangeOutcome {
+    let trimmed = header_val.trim();
+    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes=") {
+        return ByteRangeOutcome::Ignore;
+    }
+    let spec = trimmed[6..].trim();
+    // Multi-range requests (comma-separated) are ignored per RFC 9110 (serve full 200 OK).
+    if spec.contains(',') {
+        return ByteRangeOutcome::Ignore;
+    }
+    let Some((start_str, end_str)) = spec.split_once('-') else {
+        return ByteRangeOutcome::Unsatisfiable;
+    };
+
+    if total == 0 {
+        return ByteRangeOutcome::Unsatisfiable;
+    }
+
+    match (start_str.is_empty(), end_str.is_empty()) {
+        (true, true) => ByteRangeOutcome::Unsatisfiable,
+        (true, false) => {
+            // Suffix range: bytes=-suffix
+            let Some(suffix) = parse_ascii_u64(end_str) else {
+                return ByteRangeOutcome::Unsatisfiable;
+            };
+            if suffix == 0 {
+                return ByteRangeOutcome::Unsatisfiable;
+            }
+            let start = total.saturating_sub(suffix);
+            ByteRangeOutcome::Satisfiable {
+                start,
+                end: total - 1,
+            }
+        }
+        (false, true) => {
+            // Open-ended range: bytes=start-
+            let Some(start) = parse_ascii_u64(start_str) else {
+                return ByteRangeOutcome::Unsatisfiable;
+            };
+            if start >= total {
+                return ByteRangeOutcome::Unsatisfiable;
+            }
+            ByteRangeOutcome::Satisfiable {
+                start,
+                end: total - 1,
+            }
+        }
+        (false, false) => {
+            // Explicit range: bytes=start-end
+            let (Some(start), Some(end)) = (parse_ascii_u64(start_str), parse_ascii_u64(end_str))
+            else {
+                return ByteRangeOutcome::Unsatisfiable;
+            };
+            if start > end || start >= total {
+                return ByteRangeOutcome::Unsatisfiable;
+            }
+            ByteRangeOutcome::Satisfiable {
+                start,
+                end: end.min(total - 1),
+            }
+        }
+    }
+}
+
+fn apply_segment_headers(headers: &mut HeaderMap, lower_filename: &str) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=60"),
+    );
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    let ct = if lower_filename.ends_with(".ts") {
+        "video/mp2t"
+    } else {
+        "video/iso.segment"
+    };
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+}
+
 async fn serve_hls_file(
     State(state): State<ServerState>,
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
@@ -445,28 +565,30 @@ async fn serve_hls_file(
     }
 
     let full_path = state.hls_dir.join(&filename);
-    let Ok(bytes) = tokio::fs::read(&full_path).await else {
-        let mut resp = StatusCode::NOT_FOUND.into_response();
-        apply_cors_headers(resp.headers_mut());
-        return resp;
-    };
 
-    let len = bytes.len() as u64;
-    if method != Method::HEAD && !is_host_preview {
-        state
-            .metrics
-            .bytes_sent_total
-            .fetch_add(len, Ordering::Relaxed);
-    }
-
-    let mut resp = if method == Method::HEAD {
-        StatusCode::OK.into_response()
-    } else {
-        (StatusCode::OK, bytes.clone()).into_response()
-    };
-
-    apply_cors_headers(resp.headers_mut());
     if is_manifest {
+        let Ok(bytes) = tokio::fs::read(&full_path).await else {
+            let mut resp = StatusCode::NOT_FOUND.into_response();
+            apply_cors_headers(resp.headers_mut());
+            return resp;
+        };
+
+        let len = bytes.len() as u64;
+        if method != Method::HEAD && !is_host_preview {
+            state
+                .metrics
+                .bytes_sent_total
+                .fetch_add(len, Ordering::Relaxed);
+        }
+
+        let sig = sign_manifest(&state.signing_key, &bytes);
+        let mut resp = if method == Method::HEAD {
+            StatusCode::OK.into_response()
+        } else {
+            (StatusCode::OK, bytes).into_response()
+        };
+
+        apply_cors_headers(resp.headers_mut());
         resp.headers_mut().insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache, no-store"),
@@ -475,25 +597,113 @@ async fn serve_hls_file(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/vnd.apple.mpegurl"),
         );
-        let sig = sign_manifest(&state.signing_key, &bytes);
+        if let Ok(hv) = HeaderValue::from_str(&len.to_string()) {
+            resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
+        }
         if let Ok(hv) = HeaderValue::from_str(&sig) {
             resp.headers_mut().insert(MANIFEST_SIG_HEADER, hv);
         }
-    } else {
-        resp.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=60"),
-        );
-        let ct = if lower.ends_with(".ts") {
-            "video/mp2t"
-        } else {
-            "video/iso.segment"
-        };
-        resp.headers_mut()
-            .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+        return resp;
     }
 
-    resp
+    // Segment response (.ts, .m4s, .mp4) with HTTP Range support
+    let Ok(meta) = tokio::fs::metadata(&full_path).await else {
+        let mut resp = StatusCode::NOT_FOUND.into_response();
+        apply_cors_headers(resp.headers_mut());
+        return resp;
+    };
+    if !meta.is_file() {
+        let mut resp = StatusCode::NOT_FOUND.into_response();
+        apply_cors_headers(resp.headers_mut());
+        return resp;
+    }
+    let total = meta.len();
+
+    let range_outcome = headers.get(header::RANGE).map(|hv| match hv.to_str() {
+        Ok(s) => parse_byte_range(s, total),
+        Err(_) => ByteRangeOutcome::Unsatisfiable,
+    });
+
+    match range_outcome {
+        Some(ByteRangeOutcome::Unsatisfiable) => {
+            let mut resp = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+            apply_cors_headers(resp.headers_mut());
+            apply_segment_headers(resp.headers_mut(), &lower);
+            if let Ok(hv) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                resp.headers_mut().insert(header::CONTENT_RANGE, hv);
+            }
+            resp
+        }
+        Some(ByteRangeOutcome::Satisfiable { start, end }) => {
+            let slice_len = end - start + 1;
+            let mut resp = if method == Method::HEAD {
+                StatusCode::PARTIAL_CONTENT.into_response()
+            } else {
+                let Ok(mut file) = tokio::fs::File::open(&full_path).await else {
+                    let mut r = StatusCode::NOT_FOUND.into_response();
+                    apply_cors_headers(r.headers_mut());
+                    return r;
+                };
+                if file.seek(SeekFrom::Start(start)).await.is_err() {
+                    let mut r = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+                    apply_cors_headers(r.headers_mut());
+                    apply_segment_headers(r.headers_mut(), &lower);
+                    if let Ok(hv) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                        r.headers_mut().insert(header::CONTENT_RANGE, hv);
+                    }
+                    return r;
+                }
+                let mut buf = vec![0u8; slice_len as usize];
+                if file.read_exact(&mut buf).await.is_err() {
+                    let mut r = StatusCode::NOT_FOUND.into_response();
+                    apply_cors_headers(r.headers_mut());
+                    return r;
+                }
+                if !is_host_preview {
+                    state
+                        .metrics
+                        .bytes_sent_total
+                        .fetch_add(slice_len, Ordering::Relaxed);
+                }
+                (StatusCode::PARTIAL_CONTENT, buf).into_response()
+            };
+
+            apply_cors_headers(resp.headers_mut());
+            apply_segment_headers(resp.headers_mut(), &lower);
+            if let Ok(hv) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+                resp.headers_mut().insert(header::CONTENT_RANGE, hv);
+            }
+            if let Ok(hv) = HeaderValue::from_str(&slice_len.to_string()) {
+                resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
+            }
+            resp
+        }
+        None | Some(ByteRangeOutcome::Ignore) => {
+            let mut resp = if method == Method::HEAD {
+                StatusCode::OK.into_response()
+            } else {
+                let Ok(bytes) = tokio::fs::read(&full_path).await else {
+                    let mut r = StatusCode::NOT_FOUND.into_response();
+                    apply_cors_headers(r.headers_mut());
+                    return r;
+                };
+                if !is_host_preview {
+                    state
+                        .metrics
+                        .bytes_sent_total
+                        .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                }
+                (StatusCode::OK, bytes).into_response()
+            };
+
+            apply_cors_headers(resp.headers_mut());
+            apply_segment_headers(resp.headers_mut(), &lower);
+            if let Ok(hv) = HeaderValue::from_str(&total.to_string()) {
+                resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
+            }
+            resp
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -539,7 +749,11 @@ async fn ws_screencast_handler(
 async fn handle_screencast_socket(mut socket: WebSocket, state: ServerState) {
     while let Some(Ok(msg)) = socket.next().await {
         if let Message::Binary(data) = msg {
-            let tx_opt = state.screencast_tx.lock().unwrap().clone();
+            let tx_opt = state
+                .screencast_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             if let Some(tx) = tx_opt {
                 if tx.send(data.to_vec()).await.is_err() {
                     break;
@@ -621,5 +835,205 @@ mod tests {
 
         // Missing origin is not treated as host preview
         assert!(!is_host_preview_request(loopback, &HeaderMap::new()));
+    }
+
+    #[test]
+    fn parse_byte_range_handles_explicit_open_suffix_and_invalid_ranges() {
+        assert_eq!(
+            parse_byte_range("bytes=0-3", 10),
+            ByteRangeOutcome::Satisfiable { start: 0, end: 3 }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=5-999", 10),
+            ByteRangeOutcome::Satisfiable { start: 5, end: 9 }
+        );
+        assert_eq!(
+            parse_byte_range("BYTES=4-", 10),
+            ByteRangeOutcome::Satisfiable { start: 4, end: 9 }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=-3", 10),
+            ByteRangeOutcome::Satisfiable { start: 7, end: 9 }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=-50", 10),
+            ByteRangeOutcome::Satisfiable { start: 0, end: 9 }
+        );
+
+        for invalid in [
+            "bytes=10-12",
+            "bytes=10-",
+            "bytes=5-2",
+            "bytes=-0",
+            "bytes=-",
+            "bytes=abc-def",
+            "bytes=+1-2",
+            "bytes=",
+        ] {
+            assert_eq!(
+                parse_byte_range(invalid, 10),
+                ByteRangeOutcome::Unsatisfiable,
+                "expected `{invalid}` to be unsatisfiable"
+            );
+        }
+        assert_eq!(
+            parse_byte_range("bytes=0-0", 0),
+            ByteRangeOutcome::Unsatisfiable
+        );
+        assert_eq!(parse_byte_range("items=0-5", 10), ByteRangeOutcome::Ignore);
+        assert_eq!(
+            parse_byte_range("bytes=0-1, 4-5", 10),
+            ByteRangeOutcome::Ignore
+        );
+    }
+
+    async fn send_raw_http(addr: SocketAddr, req: &str) -> (String, Vec<u8>) {
+        use tokio::io::AsyncWriteExt;
+
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let split = buf
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("missing HTTP header terminator");
+        let head = String::from_utf8_lossy(&buf[..split]).to_string();
+        let body = buf[split + 4..].to_vec();
+        (head, body)
+    }
+
+    #[tokio::test]
+    async fn origin_http_range_serves_200_206_and_416() {
+        let dir = std::env::temp_dir().join(format!(
+            "streampeer-origin-range-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("seg_00001.ts"), b"0123456789").unwrap();
+
+        let metrics = Arc::new(OriginMetrics::new(120, 20));
+        let state = ServerState {
+            hls_dir: dir.clone(),
+            signing_key: Arc::new(crate::crypto::generate_manifest_signer()),
+            metrics: Arc::clone(&metrics),
+            screencast_tx: Arc::new(Mutex::new(None)),
+            screencast_token: "test-token".to_string(),
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let app = build_origin_router(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+        });
+
+        // 1. Full 200 OK without Range
+        let (head, body) = send_raw_http(
+            addr,
+            &format!("GET /seg_00001.ts HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        let head_lower = head.to_ascii_lowercase();
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "head: {head}");
+        assert!(head_lower.contains("accept-ranges: bytes"));
+        assert!(head_lower.contains("content-length: 10"));
+        assert_eq!(body, b"0123456789");
+
+        // 2. Partial 206 with explicit range
+        let (head, body) = send_raw_http(
+            addr,
+            &format!(
+                "GET /seg_00001.ts HTTP/1.1\r\nHost: {addr}\r\nRange: bytes=2-5\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        let head_lower = head.to_ascii_lowercase();
+        assert!(
+            head.starts_with("HTTP/1.1 206 Partial Content"),
+            "head: {head}"
+        );
+        assert!(head_lower.contains("accept-ranges: bytes"));
+        assert!(head_lower.contains("content-range: bytes 2-5/10"));
+        assert!(head_lower.contains("content-length: 4"));
+        assert_eq!(body, b"2345");
+
+        // 3. Partial 206 with suffix range
+        let (head, body) = send_raw_http(
+            addr,
+            &format!(
+                "GET /seg_00001.ts HTTP/1.1\r\nHost: {addr}\r\nRange: bytes=-4\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        let head_lower = head.to_ascii_lowercase();
+        assert!(
+            head.starts_with("HTTP/1.1 206 Partial Content"),
+            "head: {head}"
+        );
+        assert!(head_lower.contains("content-range: bytes 6-9/10"));
+        assert_eq!(body, b"6789");
+
+        // 4. HEAD with range returns 206 and empty body
+        let (head, body) = send_raw_http(
+            addr,
+            &format!(
+                "HEAD /seg_00001.ts HTTP/1.1\r\nHost: {addr}\r\nRange: bytes=1-3\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        let head_lower = head.to_ascii_lowercase();
+        assert!(
+            head.starts_with("HTTP/1.1 206 Partial Content"),
+            "head: {head}"
+        );
+        assert!(head_lower.contains("content-range: bytes 1-3/10"));
+        assert!(head_lower.contains("content-length: 3"));
+        assert!(body.is_empty());
+
+        // 5. Invalid range returns 416 Range Not Satisfiable
+        let (head, _body) = send_raw_http(
+            addr,
+            &format!(
+                "GET /seg_00001.ts HTTP/1.1\r\nHost: {addr}\r\nRange: bytes=50-60\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        let head_lower = head.to_ascii_lowercase();
+        assert!(
+            head.starts_with("HTTP/1.1 416 Range Not Satisfiable"),
+            "head: {head}"
+        );
+        assert!(head_lower.contains("content-range: bytes */10"));
+
+        let _ = shutdown_tx.send(());
+        let _ = server.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn poisoned_mutex_recovers_without_panicking() {
+        let metrics = Arc::new(OriginMetrics::new(60, 10));
+        let metrics_clone = Arc::clone(&metrics);
+        let _ = std::thread::spawn(move || {
+            let _guard = metrics_clone.ip_table.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+
+        assert!(metrics.allow("127.0.0.1", false));
+        let dir =
+            std::env::temp_dir().join(format!("streampeer-poison-test-{}", std::process::id()));
+        let snap = metrics.sample_snapshot(&dir, true).await;
+        assert_eq!(snap.active_peers, 1);
     }
 }

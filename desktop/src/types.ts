@@ -61,7 +61,9 @@ export interface BroadcastStartConfig {
   viewerBaseUrl: string;
   httpPort: number;
   rtmpPort: number;
+  /** @deprecated Loopback-only ingest does not enforce RTMP credentials; ignored by backend. */
   rtmpUsername?: string;
+  /** @deprecated Loopback-only ingest does not enforce RTMP credentials; ignored by backend. */
   rtmpPassword?: string;
   ytdlpUrl?: string;
   ytdlpStartTime?: string;
