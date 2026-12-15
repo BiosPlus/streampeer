@@ -17,9 +17,17 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// ManifestSigHeader carries the unpadded Base64URL Ed25519 signature over the
-// exact stream.m3u8 response body bytes.
-const ManifestSigHeader = "X-StreamPeer-Sig"
+const (
+	// ManifestSigHeader carries the unpadded Base64URL Ed25519 signature over the
+	// exact stream.m3u8 response body bytes.
+	ManifestSigHeader = "X-StreamPeer-Sig"
+
+	// DefaultManifestRatePerSec is the default per-IP manifest token refill rate.
+	DefaultManifestRatePerSec = 1.5
+
+	// DefaultManifestBurst is the default per-IP manifest burst capacity.
+	DefaultManifestBurst = 4
+)
 
 // Options configures the rate-limited HLS HTTP origin server.
 type Options struct {
@@ -27,10 +35,11 @@ type Options struct {
 	HLSDir                  string
 	RateLimitSegmentsPerMin int                // default 24
 	RateLimitBurst          int                // default 6
-	ManifestRatePerSec      float64            // default 1.0
-	ManifestBurst           int                // default 3
+	ManifestRatePerSec      float64            // default 1.5
+	ManifestBurst           int                // default 4
 	LimiterTTL              time.Duration      // default 5m
 	ManifestSigner          ed25519.PrivateKey // optional Ed25519 key for signing .m3u8
+	TrustedProxies          []*net.IPNet       // optional CIDRs trusted for proxy headers (loopback is always trusted)
 }
 
 type ipLimiterEntry struct {
@@ -60,10 +69,10 @@ func New(opts Options) (*OriginServer, error) {
 		opts.RateLimitBurst = 6
 	}
 	if opts.ManifestRatePerSec <= 0 {
-		opts.ManifestRatePerSec = 1.0
+		opts.ManifestRatePerSec = DefaultManifestRatePerSec
 	}
 	if opts.ManifestBurst <= 0 {
-		opts.ManifestBurst = 3
+		opts.ManifestBurst = DefaultManifestBurst
 	}
 	if opts.LimiterTTL <= 0 {
 		opts.LimiterTTL = 5 * time.Minute
@@ -168,7 +177,7 @@ func (s *OriginServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clientIP := ExtractClientIP(r)
+	clientIP := ExtractClientIPWithTrustedProxies(r, s.opts.TrustedProxies)
 	if !s.allowRequest(clientIP, isManifest, time.Now()) {
 		w.Header().Set("Retry-After", "10")
 		http.Error(w, "rate limit exceeded: use P2P swarm", http.StatusTooManyRequests)
@@ -215,24 +224,58 @@ func setCORSHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Range, Origin, Accept")
 	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, "+ManifestSigHeader)
+	w.Header().Set("Access-Control-Allow-Private-Network", "true")
 }
 
-// ExtractClientIP determines the client IP from CF-Connecting-IP, X-Forwarded-For, or RemoteAddr.
+// ExtractClientIP determines the client IP from CF-Connecting-IP, X-Forwarded-For,
+// or RemoteAddr. Forwarding headers are only trusted when the direct TCP peer
+// (r.RemoteAddr) is a loopback IP (e.g. local cloudflared).
 func ExtractClientIP(r *http.Request) string {
-	if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
-		return cfIP
-	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		if trimmed := strings.TrimSpace(first); trimmed != "" {
-			return trimmed
+	return ExtractClientIPWithTrustedProxies(r, nil)
+}
+
+// ExtractClientIPWithTrustedProxies determines the client IP from CF-Connecting-IP,
+// X-Forwarded-For, or RemoteAddr. Forwarding headers are only trusted when the
+// direct peer (r.RemoteAddr) is a loopback address or within trustedProxies.
+func ExtractClientIPWithTrustedProxies(r *http.Request, trustedProxies []*net.IPNet) string {
+	host, remoteIP := parseRemoteHost(r.RemoteAddr)
+	if isTrustedProxy(remoteIP, trustedProxies) {
+		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			return cfIP
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			first, _, _ := strings.Cut(xff, ",")
+			if trimmed := strings.TrimSpace(first); trimmed != "" {
+				return trimmed
+			}
 		}
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	return host
+}
+
+func parseRemoteHost(remoteAddr string) (string, net.IP) {
+	trimmed := strings.TrimSpace(remoteAddr)
+	host, _, err := net.SplitHostPort(trimmed)
 	if err == nil && host != "" {
-		return host
+		return host, net.ParseIP(host)
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	unbracketed := strings.TrimPrefix(strings.TrimSuffix(trimmed, "]"), "[")
+	return unbracketed, net.ParseIP(unbracketed)
+}
+
+func isTrustedProxy(remoteIP net.IP, trustedProxies []*net.IPNet) bool {
+	if remoteIP == nil {
+		return false
+	}
+	if remoteIP.IsLoopback() {
+		return true
+	}
+	for _, cidr := range trustedProxies {
+		if cidr != nil && cidr.Contains(remoteIP) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *OriginServer) allowRequest(ip string, isManifest bool, now time.Time) bool {

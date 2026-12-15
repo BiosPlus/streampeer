@@ -4,12 +4,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/BiosPlus/streampeer/host/internal/hls"
 )
+
+func hasArgPair(args []string, key, val string) bool {
+	for i := 0; i < len(args)-1; i++ {
+		if args[i] == key && args[i+1] == val {
+			return true
+		}
+	}
+	return false
+}
 
 func TestBuildFFmpegArgs(t *testing.T) {
 	remuxer, err := NewRemuxer(Options{
@@ -28,6 +36,10 @@ func TestBuildFFmpegArgs(t *testing.T) {
 		{"-listen", "1"},
 		{"-i", "rtmp://127.0.0.1:1935/live"},
 		{"-c", "copy"},
+		{"-map_metadata", "-1"},
+		{"-fflags", "+bitexact"},
+		{"-metadata", "service_provider="},
+		{"-metadata", "service_name="},
 		{"-f", "hls"},
 		{"-hls_time", "2"},
 		{"-hls_list_size", "10"},
@@ -37,8 +49,7 @@ func TestBuildFFmpegArgs(t *testing.T) {
 	}
 
 	for _, pair := range expectedPairs {
-		idx := slices.Index(args, pair[0])
-		if idx < 0 || idx+1 >= len(args) || args[idx+1] != pair[1] {
+		if !hasArgPair(args, pair[0], pair[1]) {
 			t.Errorf("missing expected arg pair %q %q in: %s", pair[0], pair[1], joined)
 		}
 	}

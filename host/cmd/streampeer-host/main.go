@@ -37,11 +37,14 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer spcrypto.Zeroize(manifestPriv)
 
 	fragment, keys, err := spcrypto.EncryptInviteV3(cfg.StreamPassword, salt, manifestPub, cfg.OriginManifestURL())
 	if err != nil {
 		return err
 	}
+	defer keys.Zeroize()
+	spcrypto.Zeroize(keys.InviteKey)
 
 	session, err := hls.PrepareSessionDir(cfg.HLSDir, keys.HLSMediaKey)
 	if err != nil {

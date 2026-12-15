@@ -159,10 +159,12 @@ func encryptSignedInviteWithIV(
 
 	block, err := aes.NewCipher(keys.InviteKey)
 	if err != nil {
+		keys.Zeroize()
 		return "", DerivedKeys{}, fmt.Errorf("aes cipher: %w", err)
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
+		keys.Zeroize()
 		return "", DerivedKeys{}, fmt.Errorf("aes-gcm: %w", err)
 	}
 
@@ -176,7 +178,9 @@ func encryptSignedInviteWithIV(
 	if bindAAD {
 		aad = header
 	}
-	ciphertext := gcm.Seal(nil, iv, []byte(originURL), aad)
+	originBytes := []byte(originURL)
+	defer Zeroize(originBytes)
+	ciphertext := gcm.Seal(nil, iv, originBytes, aad)
 
 	payload := make([]byte, 0, len(header)+len(ciphertext))
 	payload = append(payload, header...)

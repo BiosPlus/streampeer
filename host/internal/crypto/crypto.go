@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -71,6 +72,13 @@ var (
 	ErrEmptyURL = errors.New("origin URL must not be empty")
 )
 
+// Zeroize overwrites a sensitive byte slice with zeros and keeps it live
+// across the clear to prevent dead-store elimination.
+func Zeroize(b []byte) {
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
 // DerivedKeys holds all domain-separated cryptographic material derived from
 // a passphrase and session salt.
 type DerivedKeys struct {
@@ -79,12 +87,32 @@ type DerivedKeys struct {
 	SwarmID     string // 64 lowercase hex characters (32 raw bytes)
 }
 
+// Zeroize wipes all secret key buffers held by k.
+func (k *DerivedKeys) Zeroize() {
+	if k == nil {
+		return
+	}
+	Zeroize(k.InviteKey)
+	Zeroize(k.HLSMediaKey)
+	k.SwarmID = ""
+}
+
 // DecryptedInvite holds the decrypted origin URL and all derived session keys.
 type DecryptedInvite struct {
 	OriginURL      string
 	Salt           []byte
 	Keys           DerivedKeys
 	ManifestPubKey []byte // 32-byte Ed25519 public key for v2/v3 invites (nil for v1)
+}
+
+// Zeroize wipes sensitive buffers held by d.
+func (d *DecryptedInvite) Zeroize() {
+	if d == nil {
+		return
+	}
+	d.Keys.Zeroize()
+	Zeroize(d.Salt)
+	d.OriginURL = ""
 }
 
 // GenerateSalt returns a cryptographically secure random 16-byte salt.
@@ -112,7 +140,11 @@ func DeriveKeys(passphrase string, salt []byte) (DerivedKeys, error) {
 		return DerivedKeys{}, ErrInvalidSalt
 	}
 
-	masterKey := pbkdf2.Key([]byte(passphrase), salt, PBKDF2Iterations, MasterKeySize, sha256.New)
+	passBytes := []byte(passphrase)
+	defer Zeroize(passBytes)
+
+	masterKey := pbkdf2.Key(passBytes, salt, PBKDF2Iterations, MasterKeySize, sha256.New)
+	defer Zeroize(masterKey)
 
 	inviteKey, err := hkdfExpand(masterKey, salt, infoInviteKey, InviteKeySize)
 	if err != nil {
@@ -121,13 +153,17 @@ func DeriveKeys(passphrase string, salt []byte) (DerivedKeys, error) {
 
 	hlsMediaKey, err := hkdfExpand(masterKey, salt, infoHLSMediaKey, HLSMediaKeySize)
 	if err != nil {
+		Zeroize(inviteKey)
 		return DerivedKeys{}, err
 	}
 
 	swarmIDBytes, err := hkdfExpand(masterKey, salt, infoSwarmID, SwarmIDByteSize)
 	if err != nil {
+		Zeroize(inviteKey)
+		Zeroize(hlsMediaKey)
 		return DerivedKeys{}, err
 	}
+	defer Zeroize(swarmIDBytes)
 
 	return DerivedKeys{
 		InviteKey:   inviteKey,
@@ -177,14 +213,18 @@ func EncryptInviteWithIV(passphrase string, salt, iv []byte, originURL string) (
 
 	block, err := aes.NewCipher(keys.InviteKey)
 	if err != nil {
+		keys.Zeroize()
 		return "", DerivedKeys{}, fmt.Errorf("aes cipher: %w", err)
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
+		keys.Zeroize()
 		return "", DerivedKeys{}, fmt.Errorf("aes-gcm: %w", err)
 	}
 
-	ciphertext := gcm.Seal(nil, iv, []byte(originURL), nil)
+	originBytes := []byte(originURL)
+	defer Zeroize(originBytes)
+	ciphertext := gcm.Seal(nil, iv, originBytes, nil)
 
 	payload := make([]byte, 0, 1+SaltSize+IVSize+len(ciphertext))
 	payload = append(payload, Version)
@@ -242,19 +282,25 @@ func DecryptInvite(passphrase, fragment string) (DecryptedInvite, error) {
 
 	block, err := aes.NewCipher(keys.InviteKey)
 	if err != nil {
+		keys.Zeroize()
 		return DecryptedInvite{}, ErrDecryptionFailed
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
+		keys.Zeroize()
 		return DecryptedInvite{}, ErrDecryptionFailed
 	}
 
 	plaintext, err := gcm.Open(nil, iv, ciphertext, aad)
 	if err != nil {
+		keys.Zeroize()
+		Zeroize(plaintext)
 		return DecryptedInvite{}, ErrDecryptionFailed
 	}
+	defer Zeroize(plaintext)
 
 	if len(plaintext) == 0 || !utf8.Valid(plaintext) {
+		keys.Zeroize()
 		return DecryptedInvite{}, ErrDecryptionFailed
 	}
 

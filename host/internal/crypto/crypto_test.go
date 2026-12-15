@@ -283,3 +283,61 @@ func TestDecryptFailures(t *testing.T) {
 		}
 	})
 }
+
+func TestKeyZeroization(t *testing.T) {
+	buf := []byte{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef}
+	Zeroize(buf)
+	for i, b := range buf {
+		if b != 0 {
+			t.Fatalf("Zeroize did not clear byte %d: got 0x%02x", i, b)
+		}
+	}
+
+	// Zeroize handles nil/empty slices safely
+	Zeroize(nil)
+	Zeroize([]byte{})
+
+	salt, err := GenerateSalt()
+	if err != nil {
+		t.Fatalf("GenerateSalt: %v", err)
+	}
+	keys, err := DeriveKeys("zeroize-test-passphrase", salt)
+	if err != nil {
+		t.Fatalf("DeriveKeys: %v", err)
+	}
+	if bytes.Equal(keys.InviteKey, make([]byte, InviteKeySize)) {
+		t.Fatalf("expected non-zero InviteKey before Zeroize")
+	}
+	if bytes.Equal(keys.HLSMediaKey, make([]byte, HLSMediaKeySize)) {
+		t.Fatalf("expected non-zero HLSMediaKey before Zeroize")
+	}
+	if keys.SwarmID == "" {
+		t.Fatalf("expected non-empty SwarmID before Zeroize")
+	}
+
+	keys.Zeroize()
+	for i, b := range keys.InviteKey {
+		if b != 0 {
+			t.Fatalf("DerivedKeys.Zeroize left non-zero InviteKey[%d] = 0x%02x", i, b)
+		}
+	}
+	for i, b := range keys.HLSMediaKey {
+		if b != 0 {
+			t.Fatalf("DerivedKeys.Zeroize left non-zero HLSMediaKey[%d] = 0x%02x", i, b)
+		}
+	}
+	if keys.SwarmID != "" {
+		t.Fatalf("DerivedKeys.Zeroize did not clear SwarmID: %q", keys.SwarmID)
+	}
+
+	_, priv, err := GenerateManifestSigner()
+	if err != nil {
+		t.Fatalf("GenerateManifestSigner: %v", err)
+	}
+	Zeroize(priv)
+	for i, b := range priv {
+		if b != 0 {
+			t.Fatalf("Zeroize(ed25519.PrivateKey) left non-zero byte[%d] = 0x%02x", i, b)
+		}
+	}
+}
