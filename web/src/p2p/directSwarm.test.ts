@@ -1,12 +1,28 @@
 import { describe, expect, it } from "vitest";
+import vectors from "../../../docs/p2p-protocol-vectors.json";
+import { bytesToHex, hexToBytes } from "../crypto";
 import {
+  CHUNK_SIZE,
+  type ControlMessage,
+  DIRECT_P2P_ICE_SERVERS,
   DIRECT_P2P_ORIGIN_URL,
+  DIRECT_P2P_TRACKERS,
+  MAX_BUFFERED_AMOUNT,
+  P2P_DATA_CHANNEL_LABEL,
   decodeBinaryChunkFrame,
   encodeBinaryChunkFrame,
   generatePeerId,
   isDirectP2POrigin,
   swarmIdToInfoHash,
 } from "./directSwarm";
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(bin);
+}
 
 describe("directSwarm helpers", () => {
   it("detects virtual direct-P2P origin URLs", () => {
@@ -40,5 +56,51 @@ describe("directSwarm helpers", () => {
     expect(decoded).not.toBeNull();
     expect(decoded!.reqId).toBe(0x12345678);
     expect(Array.from(decoded!.payload)).toEqual([1, 2, 3, 250, 255]);
+  });
+});
+
+describe("streampeer-p2p-v1 cross-language protocol (docs/p2p-protocol-vectors.json)", () => {
+  it("matches canonical protocol constants, trackers, and STUN servers", () => {
+    expect(P2P_DATA_CHANNEL_LABEL).toBe(vectors.dataChannelLabel);
+    expect(DIRECT_P2P_ORIGIN_URL).toBe(vectors.originUrl);
+    expect(CHUNK_SIZE).toBe(vectors.chunkSizeBytes);
+    expect(MAX_BUFFERED_AMOUNT).toBe(vectors.maxBufferedAmountBytes);
+    expect(Array.from(DIRECT_P2P_TRACKERS)).toEqual(vectors.trackers);
+    expect(DIRECT_P2P_ICE_SERVERS.map((s) => s.urls)).toEqual(vectors.stunServers);
+  });
+
+  for (const vec of vectors.infoHashVectors) {
+    it(`matches info_hash vector: ${vec.name}`, () => {
+      expect(swarmIdToInfoHash(vec.swarmId)).toBe(vec.expectedAscii);
+    });
+  }
+
+  for (const vec of vectors.controlMessages) {
+    it(`round-trips control message vector: ${vec.name}`, () => {
+      const parsed = JSON.parse(JSON.stringify(vec.json)) as ControlMessage;
+      expect(parsed.t).toBe(vec.type);
+      expect(parsed).toEqual(vec.json);
+    });
+  }
+
+  for (const vec of vectors.binaryChunkFrames) {
+    it(`matches binary chunk frame vector: ${vec.name}`, () => {
+      const payload = vec.payloadHex.length > 0 ? hexToBytes(vec.payloadHex) : new Uint8Array(0);
+      expect(bytesToBase64(payload)).toBe(vec.payloadBase64);
+
+      const frameBuf = encodeBinaryChunkFrame(vec.reqId, payload);
+      const frameBytes = new Uint8Array(frameBuf);
+      expect(bytesToHex(frameBytes)).toBe(vec.frameHex);
+      expect(bytesToBase64(frameBytes)).toBe(vec.frameBase64);
+
+      const decoded = decodeBinaryChunkFrame(frameBuf);
+      expect(decoded).not.toBeNull();
+      expect(decoded!.reqId).toBe(vec.reqId);
+      expect(Array.from(decoded!.payload)).toEqual(Array.from(payload));
+    });
+  }
+
+  it("rejects short binary frames (< 4 bytes)", () => {
+    expect(decodeBinaryChunkFrame(new ArrayBuffer(3))).toBeNull();
   });
 });

@@ -2,11 +2,28 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
 };
 use tokio_rustls::TlsConnector;
+
+#[derive(Debug, Error)]
+#[error("{0}")]
+pub struct UpdateError(pub String);
+
+impl Serialize for UpdateError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl From<String> for UpdateError {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
 
 pub const DEFAULT_UPDATER_ENDPOINT: &str =
     "https://github.com/BiosPlus/streampeer/releases/latest/download/latest.json";
@@ -442,12 +459,12 @@ pub fn evaluate_manifest(
 
 /// Opt-in update check triggered explicitly by the user (zero background network calls).
 #[tauri::command]
-pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+pub async fn check_for_updates() -> Result<UpdateCheckResult, UpdateError> {
     let current_version = env!("CARGO_PKG_VERSION");
     let body = fetch_https_json(DEFAULT_UPDATER_ENDPOINT, current_version).await?;
     let manifest: LatestManifest = serde_json::from_slice(&body)
-        .map_err(|e| format!("Failed to parse latest.json manifest: {e}"))?;
-    evaluate_manifest(current_version, manifest, current_platform_key())
+        .map_err(|e| UpdateError(format!("Failed to parse latest.json manifest: {e}")))?;
+    evaluate_manifest(current_version, manifest, current_platform_key()).map_err(UpdateError)
 }
 
 #[cfg(test)]

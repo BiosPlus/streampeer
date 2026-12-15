@@ -36,45 +36,92 @@ use crate::{
     vpn::{connect_tcp_via_proxy, ProxySettings, VpnRoutingContext},
 };
 
-const TRACKERS: &[&str] = &[
+pub const P2P_DATA_CHANNEL_LABEL: &str = "streampeer-p2p-v1";
+pub const DIRECT_P2P_ORIGIN_URL: &str = "https://p2p.streampeer.invalid/stream.m3u8";
+
+pub const TRACKERS: &[&str] = &[
     "wss://tracker.webtorrent.dev",
     "wss://tracker.openwebtorrent.com",
     "wss://tracker.novage.com.ua",
 ];
 
-const STUN_SERVERS: &[&str] = &[
+pub const STUN_SERVERS: &[&str] = &[
     "stun:stun.cloudflare.com:3478",
     "stun:stun.l.google.com:19302",
     "stun:global.stun.twilio.com:3478",
     "stun:stun.nextcloud.com:443",
 ];
 
-const CHUNK_SIZE: usize = 16_384;
-const MAX_BUFFERED_AMOUNT: usize = 262_144;
+pub const CHUNK_SIZE: usize = 16_384;
+pub const MAX_BUFFERED_AMOUNT: usize = 262_144;
 const OFFER_BATCH_SIZE: usize = 2;
 const MAX_PENDING_OFFERS: usize = 6;
 const PENDING_OFFER_TTL: Duration = Duration::from_secs(35);
 const ICE_GATHER_TIMEOUT: Duration = Duration::from_millis(2500);
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(25);
 
-#[derive(Debug, Clone, Serialize)]
-struct ManifestSnapshot {
-    seq: u64,
-    text: String,
-    sig: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PeerRole {
+    Seeder,
+    Viewer,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
-enum IncomingControl {
+pub enum P2pControlMessage {
+    #[serde(rename = "hello")]
+    Hello { role: PeerRole, have: Vec<String> },
+    #[serde(rename = "manifest")]
+    Manifest { seq: u64, text: String, sig: String },
+    #[serde(rename = "have")]
+    Have { file: String },
     #[serde(rename = "get")]
     Get {
         #[serde(rename = "reqId")]
         req_id: u32,
         file: String,
     },
-    #[serde(other)]
-    Other,
+    #[serde(rename = "start")]
+    Start {
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        file: String,
+        size: usize,
+    },
+    #[serde(rename = "end")]
+    End {
+        #[serde(rename = "reqId")]
+        req_id: u32,
+    },
+    #[serde(rename = "err")]
+    Err {
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        msg: String,
+    },
+}
+
+pub fn encode_binary_chunk_frame(req_id: u32, payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(4 + payload.len());
+    frame.extend_from_slice(&req_id.to_le_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+pub fn decode_binary_chunk_frame(frame: &[u8]) -> Option<(u32, &[u8])> {
+    if frame.len() < 4 {
+        return None;
+    }
+    let req_id = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+    Some((req_id, &frame[4..]))
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ManifestSnapshot {
+    seq: u64,
+    text: String,
+    sig: String,
 }
 
 struct PendingOffer {
@@ -333,13 +380,12 @@ pub fn start_p2p_seeder(
             last_seq = Some(seq);
             last_text = text;
 
-            let msg = json!({
-                "t": "manifest",
-                "seq": snap.seq,
-                "text": snap.text,
-                "sig": snap.sig,
+            let msg = serde_json::to_string(&P2pControlMessage::Manifest {
+                seq: snap.seq,
+                text: snap.text,
+                sig: snap.sig,
             })
-            .to_string();
+            .unwrap_or_default();
 
             let channels: Vec<Arc<RTCDataChannel>> = shared_manifest
                 .open_channels
@@ -398,7 +444,9 @@ async fn connect_tracker_ws(
                 },
             )
         };
-        let tcp = connect_tcp_via_proxy(p, &domain, port).await?;
+        let tcp = connect_tcp_via_proxy(p, &domain, port)
+            .await
+            .map_err(|e| e.to_string())?;
         let (ws, _) = tokio_tungstenite::client_async_tls(tracker_url, tcp)
             .await
             .map_err(|e| format!("proxied ws tls handshake: {e}"))?;
@@ -546,7 +594,7 @@ where
         let Ok(pc) = create_peer_connection(shared).await else {
             continue;
         };
-        let Ok(dc) = pc.create_data_channel("streampeer-p2p-v1", None).await else {
+        let Ok(dc) = pc.create_data_channel(P2P_DATA_CHANNEL_LABEL, None).await else {
             let _ = pc.close().await;
             continue;
         };
@@ -847,17 +895,20 @@ fn attach_data_channel(dc: Arc<RTCDataChannel>, remote_id: String, shared: Arc<S
                 format!("[P2P Peer #0] Viewer {short} connected over WebRTC ({count} active)"),
             ));
 
-            let hello = json!({ "t": "hello", "role": "seeder", "have": [] }).to_string();
+            let hello = serde_json::to_string(&P2pControlMessage::Hello {
+                role: PeerRole::Seeder,
+                have: Vec::new(),
+            })
+            .unwrap_or_default();
             let _ = dc.send_text(hello).await;
 
             if let Some(snap) = sh.latest_manifest.read().await.clone() {
-                let msg = json!({
-                    "t": "manifest",
-                    "seq": snap.seq,
-                    "text": snap.text,
-                    "sig": snap.sig,
+                let msg = serde_json::to_string(&P2pControlMessage::Manifest {
+                    seq: snap.seq,
+                    text: snap.text,
+                    sig: snap.sig,
                 })
-                .to_string();
+                .unwrap_or_default();
                 let _ = dc.send_text(msg).await;
             }
         })
@@ -875,8 +926,8 @@ fn attach_data_channel(dc: Arc<RTCDataChannel>, remote_id: String, shared: Arc<S
             let Ok(text) = std::str::from_utf8(&msg.data) else {
                 return;
             };
-            let Ok(IncomingControl::Get { req_id, file }) =
-                serde_json::from_str::<IncomingControl>(text)
+            let Ok(P2pControlMessage::Get { req_id, file }) =
+                serde_json::from_str::<P2pControlMessage>(text)
             else {
                 return;
             };
@@ -909,15 +960,22 @@ async fn serve_file_over_dc(
     file: String,
 ) {
     if file.starts_with('.') || file.contains('/') || file.contains('\\') {
-        let err = json!({ "t": "err", "reqId": req_id, "msg": "Invalid filename" }).to_string();
+        let err = serde_json::to_string(&P2pControlMessage::Err {
+            req_id,
+            msg: "Invalid filename".into(),
+        })
+        .unwrap_or_default();
         let _ = dc.send_text(err).await;
         return;
     }
 
     let full_path = shared.hls_dir.join(&file);
     let Ok(data) = tokio::fs::read(&full_path).await else {
-        let err =
-            json!({ "t": "err", "reqId": req_id, "msg": format!("Not found: {file}") }).to_string();
+        let err = serde_json::to_string(&P2pControlMessage::Err {
+            req_id,
+            msg: format!("Not found: {file}"),
+        })
+        .unwrap_or_default();
         let _ = dc.send_text(err).await;
         return;
     };
@@ -931,13 +989,12 @@ async fn serve_file_over_dc(
         .segment_requests
         .fetch_add(1, Ordering::Relaxed);
 
-    let start = json!({
-        "t": "start",
-        "reqId": req_id,
-        "file": file,
-        "size": data.len(),
+    let start = serde_json::to_string(&P2pControlMessage::Start {
+        req_id,
+        file,
+        size: data.len(),
     })
-    .to_string();
+    .unwrap_or_default();
     if dc.send_text(start).await.is_err() {
         return;
     }
@@ -952,9 +1009,7 @@ async fn serve_file_over_dc(
         if shared.cancel.is_cancelled() {
             return;
         }
-        let mut frame = Vec::with_capacity(4 + chunk.len());
-        frame.extend_from_slice(&req_id.to_le_bytes());
-        frame.extend_from_slice(chunk);
+        let frame = encode_binary_chunk_frame(req_id, chunk);
         if dc.send(&Bytes::from(frame)).await.is_err() {
             return;
         }
@@ -964,7 +1019,7 @@ async fn serve_file_over_dc(
             .fetch_add(chunk.len() as u64, Ordering::Relaxed);
     }
 
-    let end = json!({ "t": "end", "reqId": req_id }).to_string();
+    let end = serde_json::to_string(&P2pControlMessage::End { req_id }).unwrap_or_default();
     let _ = dc.send_text(end).await;
 }
 
@@ -1037,5 +1092,124 @@ mod tests {
         assert_eq!(stats_clone.connected_peers(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct P2pProtocolVectors {
+        data_channel_label: String,
+        origin_url: String,
+        chunk_size_bytes: usize,
+        max_buffered_amount_bytes: usize,
+        trackers: Vec<String>,
+        stun_servers: Vec<String>,
+        info_hash_vectors: Vec<InfoHashVector>,
+        control_messages: Vec<ControlMessageVector>,
+        binary_chunk_frames: Vec<BinaryFrameVector>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct InfoHashVector {
+        name: String,
+        swarm_id: String,
+        expected_ascii: String,
+    }
+
+    #[derive(Deserialize)]
+    struct ControlMessageVector {
+        name: String,
+        #[serde(rename = "type")]
+        msg_type: String,
+        json: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BinaryFrameVector {
+        name: String,
+        req_id: u32,
+        payload_hex: String,
+        payload_base64: String,
+        frame_hex: String,
+        frame_base64: String,
+    }
+
+    #[test]
+    fn matches_canonical_p2p_protocol_vectors() {
+        use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine};
+
+        let vecs: P2pProtocolVectors =
+            serde_json::from_str(include_str!("../../../docs/p2p-protocol-vectors.json"))
+                .expect("parse docs/p2p-protocol-vectors.json");
+
+        assert_eq!(vecs.data_channel_label, P2P_DATA_CHANNEL_LABEL);
+        assert_eq!(vecs.origin_url, DIRECT_P2P_ORIGIN_URL);
+        assert_eq!(vecs.chunk_size_bytes, CHUNK_SIZE);
+        assert_eq!(vecs.max_buffered_amount_bytes, MAX_BUFFERED_AMOUNT);
+        assert_eq!(
+            vecs.trackers,
+            TRACKERS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            vecs.stun_servers,
+            STUN_SERVERS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>()
+        );
+
+        for ih in &vecs.info_hash_vectors {
+            let computed = swarm_id_to_info_hash(&ih.swarm_id);
+            assert_eq!(computed, ih.expected_ascii, "info_hash vector {}", ih.name);
+        }
+
+        for cm in &vecs.control_messages {
+            let parsed: P2pControlMessage = serde_json::from_value(cm.json.clone())
+                .unwrap_or_else(|e| panic!("failed parsing control vector {}: {e}", cm.name));
+            let reserialized = serde_json::to_value(&parsed).unwrap();
+            assert_eq!(
+                reserialized, cm.json,
+                "control vector {} round-trip mismatch",
+                cm.name
+            );
+            assert_eq!(reserialized["t"], cm.msg_type);
+        }
+
+        for bf in &vecs.binary_chunk_frames {
+            let payload = hex::decode(&bf.payload_hex).expect("valid payloadHex");
+            assert_eq!(
+                BASE64_STD.encode(&payload),
+                bf.payload_base64,
+                "payload base64 mismatch for {}",
+                bf.name
+            );
+            let encoded = encode_binary_chunk_frame(bf.req_id, &payload);
+            assert_eq!(
+                hex::encode(&encoded),
+                bf.frame_hex,
+                "frameHex mismatch for {}",
+                bf.name
+            );
+            assert_eq!(
+                BASE64_STD.encode(&encoded),
+                bf.frame_base64,
+                "frameBase64 mismatch for {}",
+                bf.name
+            );
+            let (dec_req_id, dec_payload) =
+                decode_binary_chunk_frame(&encoded).expect("decode valid frame");
+            assert_eq!(dec_req_id, bf.req_id, "decoded reqId for {}", bf.name);
+            assert_eq!(
+                dec_payload,
+                payload.as_slice(),
+                "decoded payload for {}",
+                bf.name
+            );
+        }
+        assert!(decode_binary_chunk_frame(&[0u8; 3]).is_none());
     }
 }

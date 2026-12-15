@@ -7,6 +7,7 @@
  * without requiring Cloudflare Tunnels, port forwarding, or an HTTP origin.
  */
 
+export const P2P_DATA_CHANNEL_LABEL = "streampeer-p2p-v1";
 export const DIRECT_P2P_ORIGIN_HOST = "p2p.streampeer.invalid";
 export const DIRECT_P2P_ORIGIN_URL = `https://${DIRECT_P2P_ORIGIN_HOST}/stream.m3u8`;
 
@@ -23,8 +24,8 @@ export const DIRECT_P2P_ICE_SERVERS: readonly RTCIceServer[] = [
   { urls: "stun:stun.nextcloud.com:443" },
 ];
 
-const CHUNK_SIZE = 16_384; // 16 KiB safe SCTP message size
-const MAX_BUFFERED_AMOUNT = 262_144; // 256 KiB backpressure high-water mark
+export const CHUNK_SIZE = 16_384; // 16 KiB safe SCTP message size
+export const MAX_BUFFERED_AMOUNT = 262_144; // 256 KiB backpressure high-water mark
 const ICE_GATHER_TIMEOUT_MS = 2_500;
 const OFFER_BATCH_SIZE = 4;
 const ANNOUNCE_INTERVAL_MS = 15_000;
@@ -56,7 +57,7 @@ export interface DirectSwarmCallbacks {
   resolveLocalFile?: (file: string) => Promise<Uint8Array | null>;
 }
 
-type ControlMessage =
+export type ControlMessage =
   | { t: "hello"; role: DirectPeerRole; have: string[] }
   | { t: "manifest"; seq: number; text: string; sig: string }
   | { t: "have"; file: string }
@@ -476,7 +477,7 @@ export class P2PDirectSwarm {
     for (let i = 0; i < targetOffers; i++) {
       try {
         const pc = new RTCPeerConnection({ iceServers: [...DIRECT_P2P_ICE_SERVERS] });
-        const dc = pc.createDataChannel("streampeer-p2p-v1", { ordered: true });
+        const dc = pc.createDataChannel(P2P_DATA_CHANNEL_LABEL, { ordered: true });
         dc.binaryType = "arraybuffer";
         const offerDesc = await pc.createOffer();
         await pc.setLocalDescription(offerDesc);

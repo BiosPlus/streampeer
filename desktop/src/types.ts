@@ -81,8 +81,8 @@ export interface BroadcastStartConfig {
 
 export interface SessionInfo {
   running: boolean;
-  sourceMode: string;
-  egressMode: string;
+  sourceMode: SourceMode;
+  egressMode: EgressMode;
   inviteUrl: string;
   publicBaseUrl: string;
   localOriginUrl: string;

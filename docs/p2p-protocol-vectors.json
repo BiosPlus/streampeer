@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "dataChannelLabel": "streampeer-p2p-v1",
+  "originUrl": "https://p2p.streampeer.invalid/stream.m3u8",
+  "chunkSizeBytes": 16384,
+  "maxBufferedAmountBytes": 262144,
+  "trackers": [
+    "wss://tracker.webtorrent.dev",
+    "wss://tracker.openwebtorrent.com",
+    "wss://tracker.novage.com.ua"
+  ],
+  "stunServers": [
+    "stun:stun.cloudflare.com:3478",
+    "stun:stun.l.google.com:19302",
+    "stun:global.stun.twilio.com:3478",
+    "stun:stun.nextcloud.com:443"
+  ],
+  "infoHashVectors": [
+    {
+      "name": "ascii-first-20-bytes",
+      "swarmId": "4142434445464748494a4b4c4d4e4f5051525354ffffffffffffffffffffffff",
+      "expectedAscii": "ABCDEFGHIJKLMNOPQRST"
+    }
+  ],
+  "controlMessages": [
+    {
+      "name": "hello-seeder",
+      "type": "hello",
+      "json": {
+        "t": "hello",
+        "role": "seeder",
+        "have": ["seg_00001.ts", "seg_00002.ts"]
+      }
+    },
+    {
+      "name": "manifest-update",
+      "type": "manifest",
+      "json": {
+        "t": "manifest",
+        "seq": 42,
+        "text": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:42\n",
+        "sig": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "name": "have-segment",
+      "type": "have",
+      "json": {
+        "t": "have",
+        "file": "seg_00001.ts"
+      }
+    },
+    {
+      "name": "get-segment",
+      "type": "get",
+      "json": {
+        "t": "get",
+        "reqId": 7,
+        "file": "seg_00001.ts"
+      }
+    },
+    {
+      "name": "start-transfer",
+      "type": "start",
+      "json": {
+        "t": "start",
+        "reqId": 7,
+        "file": "seg_00001.ts",
+        "size": 65536
+      }
+    },
+    {
+      "name": "end-transfer",
+      "type": "end",
+      "json": {
+        "t": "end",
+        "reqId": 7
+      }
+    },
+    {
+      "name": "err-not-found",
+      "type": "err",
+      "json": {
+        "t": "err",
+        "reqId": 7,
+        "msg": "Not found: seg_00001.ts"
+      }
+    }
+  ],
+  "binaryChunkFrames": [
+    {
+      "name": "small-chunk-req1",
+      "reqId": 1,
+      "payloadHex": "deadbeef",
+      "payloadBase64": "3q2+7w==",
+      "frameHex": "01000000deadbeef",
+      "frameBase64": "AQAAAN6tvu8="
+    },
+    {
+      "name": "endianness-req-0x12345678",
+      "reqId": 305419896,
+      "payloadHex": "010203faff",
+      "payloadBase64": "AQID+v8=",
+      "frameHex": "78563412010203faff",
+      "frameBase64": "eFY0EgECA/r/"
+    },
+    {
+      "name": "empty-payload-max-u32",
+      "reqId": 4294967295,
+      "payloadHex": "",
+      "payloadBase64": "",
+      "frameHex": "ffffffff",
+      "frameBase64": "/////w=="
+    }
+  ]
+}
