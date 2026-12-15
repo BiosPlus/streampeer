@@ -1,11 +1,6 @@
 {
   "name": "streampeer",
   "private": true,
-  "workspaces": [
-    "packages/*",
-    "web",
-    "desktop"
-  ],
   "scripts": {
     "typecheck": "npm --prefix web run typecheck && npm --prefix desktop run typecheck",
     "test": "npm --prefix web test && npm --prefix desktop test",

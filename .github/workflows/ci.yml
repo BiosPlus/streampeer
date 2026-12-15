@@ -19,6 +19,7 @@ jobs:
   go-test:
     name: Go Format, Mod Tidy, Vet & Test
     runs-on: ubuntu-slim
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: host
@@ -55,6 +56,7 @@ jobs:
   web-ci:
     name: Web Typecheck, Test & Build
     runs-on: ubuntu-slim
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: web
@@ -83,7 +85,9 @@ jobs:
 
   web-e2e:
     name: Web E2E HLS Smoke Test
+    needs: [web-ci]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: web
@@ -114,7 +118,9 @@ jobs:
 
   desktop-ci:
     name: Desktop Lint, Typecheck, Build & Test
+    needs: [go-test, web-ci]
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -181,7 +187,9 @@ jobs:
 
   shell-and-docker:
     name: ShellCheck & Host Docker Build
+    needs: [go-test]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

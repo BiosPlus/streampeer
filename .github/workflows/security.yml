@@ -16,12 +16,13 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   npm-audit:
     name: npm Audit (web & desktop)
     runs-on: ubuntu-slim
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -42,6 +43,7 @@ jobs:
   cargo-audit:
     name: Cargo Audit (desktop/src-tauri)
     runs-on: ubuntu-slim
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -62,6 +64,7 @@ jobs:
   govulncheck:
     name: Go Vulnerability Check (host)
     runs-on: ubuntu-slim
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -84,6 +87,7 @@ jobs:
   trivy-docker:
     name: Trivy Container Scan (host/Dockerfile)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -105,12 +109,13 @@ jobs:
   codeql:
     name: CodeQL Analysis
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       actions: read
       contents: read
       security-events: write
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         language:
           - javascript-typescript
