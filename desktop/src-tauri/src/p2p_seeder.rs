@@ -375,7 +375,14 @@ async fn connect_tracker_ws(
         let (domain, port) = if let Some((h, pt)) = host.split_once(':') {
             (h.to_string(), pt.parse::<u16>().unwrap_or(443))
         } else {
-            (host, if tracker_url.starts_with("wss://") { 443 } else { 80 })
+            (
+                host,
+                if tracker_url.starts_with("wss://") {
+                    443
+                } else {
+                    80
+                },
+            )
         };
         let tcp = connect_tcp_via_proxy(p, &domain, port).await?;
         let (ws, _) = tokio_tungstenite::client_async_tls(tracker_url, tcp)
@@ -578,11 +585,8 @@ where
     Ok(())
 }
 
-async fn handle_tracker_message<S>(
-    raw: &str,
-    ws_write: Arc<Mutex<S>>,
-    shared: Arc<SeederShared>,
-) where
+async fn handle_tracker_message<S>(raw: &str, ws_write: Arc<Mutex<S>>, shared: Arc<SeederShared>)
+where
     S: futures_util::Sink<WsMessage> + Unpin,
     S::Error: std::fmt::Display,
 {
@@ -616,7 +620,12 @@ async fn handle_tracker_message<S>(
         val.get("offer"),
         val.get("offer_id").and_then(Value::as_str),
     ) {
-        if shared.peer_connections.lock().await.contains_key(remote_peer_id) {
+        if shared
+            .peer_connections
+            .lock()
+            .await
+            .contains_key(remote_peer_id)
+        {
             return;
         }
         let Some(sdp) = offer_obj.get("sdp").and_then(Value::as_str) else {
@@ -693,7 +702,12 @@ async fn handle_tracker_message<S>(
         let Some(pending) = shared.pending_offers.lock().await.remove(offer_id) else {
             return;
         };
-        if shared.peer_connections.lock().await.contains_key(remote_peer_id) {
+        if shared
+            .peer_connections
+            .lock()
+            .await
+            .contains_key(remote_peer_id)
+        {
             let _ = pending.pc.close().await;
             return;
         }
@@ -713,20 +727,25 @@ async fn handle_tracker_message<S>(
             .await
             .insert(remote_id.clone(), Arc::clone(&pending.pc));
 
-        wire_peer_lifecycle(Arc::clone(&pending.pc), remote_id.clone(), Arc::clone(&shared));
+        wire_peer_lifecycle(
+            Arc::clone(&pending.pc),
+            remote_id.clone(),
+            Arc::clone(&shared),
+        );
         attach_data_channel(pending.dc, remote_id.clone(), Arc::clone(&shared));
 
-        if pending.pc.set_remote_description(remote_desc).await.is_err() {
+        if pending
+            .pc
+            .set_remote_description(remote_desc)
+            .await
+            .is_err()
+        {
             cleanup_peer(&remote_id, &shared).await;
         }
     }
 }
 
-fn wire_peer_lifecycle(
-    pc: Arc<RTCPeerConnection>,
-    remote_id: String,
-    shared: Arc<SeederShared>,
-) {
+fn wire_peer_lifecycle(pc: Arc<RTCPeerConnection>, remote_id: String, shared: Arc<SeederShared>) {
     pc.on_peer_connection_state_change(Box::new(move |state: RTCPeerConnectionState| {
         let rid = remote_id.clone();
         let sh = Arc::clone(&shared);
@@ -744,7 +763,12 @@ fn wire_peer_lifecycle(
 }
 
 async fn cleanup_peer(remote_id: &str, shared: &Arc<SeederShared>) {
-    let removed_dc = shared.open_channels.lock().await.remove(remote_id).is_some();
+    let removed_dc = shared
+        .open_channels
+        .lock()
+        .await
+        .remove(remote_id)
+        .is_some();
     if removed_dc {
         let count = shared.open_channels.lock().await.len();
         shared.connected_count.store(count, Ordering::Relaxed);
@@ -847,13 +871,16 @@ async fn serve_file_over_dc(
 
     let full_path = shared.hls_dir.join(&file);
     let Ok(data) = tokio::fs::read(&full_path).await else {
-        let err = json!({ "t": "err", "reqId": req_id, "msg": format!("Not found: {file}") })
-            .to_string();
+        let err =
+            json!({ "t": "err", "reqId": req_id, "msg": format!("Not found: {file}") }).to_string();
         let _ = dc.send_text(err).await;
         return;
     };
 
-    shared.metrics.total_requests.fetch_add(1, Ordering::Relaxed);
+    shared
+        .metrics
+        .total_requests
+        .fetch_add(1, Ordering::Relaxed);
     shared
         .metrics
         .segment_requests

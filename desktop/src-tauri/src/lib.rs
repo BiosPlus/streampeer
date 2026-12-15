@@ -114,11 +114,7 @@ struct ManagedChild {
 }
 
 impl ManagedChild {
-    fn spawn(
-        child: Child,
-        source: &'static str,
-        log_tx: mpsc::UnboundedSender<LogEvent>,
-    ) -> Self {
+    fn spawn(child: Child, source: &'static str, log_tx: mpsc::UnboundedSender<LogEvent>) -> Self {
         Self::spawn_inner(child, source, log_tx, None)
     }
 
@@ -546,7 +542,10 @@ async fn start_broadcast(
         let _ = log_tx.send(LogEvent::now(
             "cloudflared",
             "info",
-            format!("Starting Cloudflare Quick Tunnel -> http://127.0.0.1:{}", config.http_port),
+            format!(
+                "Starting Cloudflare Quick Tunnel -> http://127.0.0.1:{}",
+                config.http_port
+            ),
         ));
         let (url, child) = start_cloudflared_tunnel(
             config.http_port,
@@ -563,9 +562,13 @@ async fn start_broadcast(
     };
 
     let origin_manifest_url = format!("{public_base_url}/stream.m3u8");
-    let (fragment, keys) =
-        encrypt_invite_v3(&config.passphrase, &salt, &pub_key_bytes, &origin_manifest_url)
-            .map_err(|e| format!("encrypt invite: {e}"))?;
+    let (fragment, keys) = encrypt_invite_v3(
+        &config.passphrase,
+        &salt,
+        &pub_key_bytes,
+        &origin_manifest_url,
+    )
+    .map_err(|e| format!("encrypt invite: {e}"))?;
 
     let keyinfo_path = prepare_hls_dir(&hls_dir, &keys.hls_media_key)?;
 
@@ -583,7 +586,11 @@ async fn start_broadcast(
 
     // Build RTMP ingest URL with optional username/password credentials
     let rtmp_auth = match (
-        config.rtmp_username.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        config
+            .rtmp_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
         config.rtmp_password.as_deref().filter(|s| !s.is_empty()),
     ) {
         (Some(u), Some(p)) => format!("{u}:{p}@"),
@@ -647,10 +654,10 @@ async fn start_broadcast(
                 Ok((child, tx)) => {
                     *origin.screencast_tx.lock().unwrap() = Some(tx);
                     let _ = log_tx.send(LogEvent::now(
-                        "screencast",
-                        "info",
-                        "Screencast WebSocket pipe ready — select a screen/window to begin streaming.",
-                    ));
+                    "screencast",
+                    "info",
+                    "Screencast WebSocket pipe ready — select a screen/window to begin streaming.",
+                ));
                     Ok((
                         Vec::new(),
                         Some(ManagedChild::spawn_with_on_exit(
@@ -812,7 +819,10 @@ async fn start_broadcast(
     let _ = log_tx.send(LogEvent::now(
         "host",
         "info",
-        format!("Broadcast live! Invite ready (swarm {}…)", info.swarm_id_short),
+        format!(
+            "Broadcast live! Invite ready (swarm {}…)",
+            info.swarm_id_short
+        ),
     ));
 
     let app_for_stats = app.clone();

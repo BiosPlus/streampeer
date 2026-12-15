@@ -34,12 +34,7 @@ fn is_root_owned_non_writable_exec(uid: u32, mode: u32, is_file: bool) -> bool {
 }
 
 fn resolve_privileged_binary_in_dirs(name: &str, dirs: &[&Path]) -> Result<PathBuf, String> {
-    if name.is_empty()
-        || name.contains('/')
-        || name.contains('\\')
-        || name == "."
-        || name == ".."
-    {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
         return Err(format!("Invalid privileged binary name `{name}`."));
     }
 
@@ -275,11 +270,13 @@ pub fn parse_wireguard_conf(raw: &str) -> Result<ParsedWireGuardConfig, String> 
     if !has_priv {
         return Err("WireGuard config missing [Interface] PrivateKey.".into());
     }
-    let address = address.ok_or_else(|| "WireGuard config missing [Interface] Address.".to_string())?;
+    let address =
+        address.ok_or_else(|| "WireGuard config missing [Interface] Address.".to_string())?;
     if !has_pub {
         return Err("WireGuard config missing [Peer] PublicKey.".into());
     }
-    let endpoint = endpoint.ok_or_else(|| "WireGuard config missing [Peer] Endpoint.".to_string())?;
+    let endpoint =
+        endpoint.ok_or_else(|| "WireGuard config missing [Peer] Endpoint.".to_string())?;
     if !endpoint.contains(':') {
         return Err("WireGuard [Peer] Endpoint must include host:port.".into());
     }
@@ -361,7 +358,11 @@ pub fn redact_secret_url(raw: &str) -> String {
     if let Some(scheme_end) = raw.find("://") {
         let after_scheme = &raw[scheme_end + 3..];
         if let Some(at_idx) = after_scheme.find('@') {
-            return format!("{}://***@{}", &raw[..scheme_end], &after_scheme[at_idx + 1..]);
+            return format!(
+                "{}://***@{}",
+                &raw[..scheme_end],
+                &after_scheme[at_idx + 1..]
+            );
         }
     }
     raw.to_string()
@@ -480,8 +481,18 @@ pub async fn connect_tcp_via_proxy(
         TcpStream::connect((proxy.host.as_str(), proxy.port)),
     )
     .await
-    .map_err(|_| format!("Timed out connecting to proxy {}:{}", proxy.host, proxy.port))?
-    .map_err(|e| format!("Proxy TCP connect failed ({}:{}): {e}", proxy.host, proxy.port))?;
+    .map_err(|_| {
+        format!(
+            "Timed out connecting to proxy {}:{}",
+            proxy.host, proxy.port
+        )
+    })?
+    .map_err(|e| {
+        format!(
+            "Proxy TCP connect failed ({}:{}): {e}",
+            proxy.host, proxy.port
+        )
+    })?;
 
     if proxy.protocol == "http" {
         let mut req = format!(
@@ -518,7 +529,11 @@ pub async fn connect_tcp_via_proxy(
         .as_deref()
         .map(|s| !s.is_empty())
         .unwrap_or(false);
-    let methods: &[u8] = if has_auth { &[0x05, 0x02, 0x00, 0x02] } else { &[0x05, 0x01, 0x00] };
+    let methods: &[u8] = if has_auth {
+        &[0x05, 0x02, 0x00, 0x02]
+    } else {
+        &[0x05, 0x01, 0x00]
+    };
     stream
         .write_all(methods)
         .await
@@ -585,7 +600,10 @@ pub async fn connect_tcp_via_proxy(
         .await
         .map_err(|e| format!("SOCKS5 connect reply failed: {e}"))?;
     if head[1] != 0x00 {
-        return Err(format!("SOCKS5 proxy connect error code: 0x{:02x}", head[1]));
+        return Err(format!(
+            "SOCKS5 proxy connect error code: 0x{:02x}",
+            head[1]
+        ));
     }
     // Drain bound address + port
     let addr_len = match head[3] {
@@ -651,7 +669,9 @@ fn parse_exit_ip_http_response(raw: &[u8]) -> Result<String, String> {
         .ok_or_else(|| "Exit IP probe returned malformed HTTP response.".to_string())?;
     let status_line = headers.lines().next().unwrap_or("");
     if !status_line.starts_with("HTTP/1.1 200") && !status_line.starts_with("HTTP/1.0 200") {
-        return Err(format!("Exit IP probe returned non-200 status: {status_line}"));
+        return Err(format!(
+            "Exit IP probe returned non-200 status: {status_line}"
+        ));
     }
 
     let is_chunked = headers.lines().any(|line| {
@@ -752,7 +772,10 @@ fn check_linux_sysfs_iface(sys_net_root: &Path, iface: &str) -> bool {
     }
     if let Ok(flags_raw) = std::fs::read_to_string(iface_dir.join("flags")) {
         let trimmed = flags_raw.trim();
-        let hex_str = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
+        let hex_str = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"))
+            .unwrap_or(trimmed);
         if let Ok(flags) = u32::from_str_radix(hex_str, 16) {
             // IFF_UP == 0x1
             if (flags & 0x1) == 0 {
@@ -769,7 +792,10 @@ fn parse_ifconfig_is_up(stdout: &str) -> bool {
         if let (Some(start), Some(end)) = (line.find('<'), line.find('>')) {
             if start < end {
                 let flags = &line[start + 1..end];
-                if flags.split(',').any(|f| f.trim().eq_ignore_ascii_case("UP")) {
+                if flags
+                    .split(',')
+                    .any(|f| f.trim().eq_ignore_ascii_case("UP"))
+                {
                     return true;
                 }
             }
@@ -1005,7 +1031,8 @@ impl ActiveVpn {
             if let Ok(wg_bin) = resolve_system_privileged_binary("wg-quick") {
                 let mut cmd = if let Ok(pkexec_bin) = resolve_system_privileged_binary("pkexec") {
                     let mut c = Command::new(pkexec_bin);
-                    c.arg(&wg_bin).args(["down", &wg_path.display().to_string()]);
+                    c.arg(&wg_bin)
+                        .args(["down", &wg_path.display().to_string()]);
                     c
                 } else {
                     let mut c = Command::new(&wg_bin);
@@ -1059,10 +1086,7 @@ pub async fn connect_vpn(
             let _ = log_tx.send(LogEvent::now(
                 "host",
                 "info",
-                format!(
-                    "[VPN] Verifying {} connectivity…",
-                    proxy.redacted_display()
-                ),
+                format!("[VPN] Verifying {} connectivity…", proxy.redacted_display()),
             ));
 
             let exit_ip = probe_exit_ip(Some(&proxy)).await?;
@@ -1083,7 +1107,11 @@ pub async fn connect_vpn(
                     interval.tick().await;
                     if let Err(e) = probe_exit_ip(Some(&proxy_for_monitor)).await {
                         let msg = format!("VPN proxy health check failed: {e}");
-                        let _ = log_for_monitor.send(LogEvent::now("host", "error", format!("[KILLSWITCH] {msg}")));
+                        let _ = log_for_monitor.send(LogEvent::now(
+                            "host",
+                            "error",
+                            format!("[KILLSWITCH] {msg}"),
+                        ));
                         if ks_enabled {
                             let _ = killswitch_tx.send(msg);
                             break;
@@ -1189,7 +1217,8 @@ pub async fn connect_vpn(
                     loop {
                         interval.tick().await;
                         if !is_interface_up("spwg0").await {
-                            let msg = "WireGuard interface spwg0 disappeared or went down.".to_string();
+                            let msg =
+                                "WireGuard interface spwg0 disappeared or went down.".to_string();
                             let _ = log_for_monitor.send(LogEvent::now(
                                 "host",
                                 "error",
@@ -1277,7 +1306,11 @@ pub async fn connect_vpn(
                     mgmt_pw_path.display().to_string(),
                 ];
 
-                if let Some(u) = config.username.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                if let Some(u) = config
+                    .username
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                 {
                     let p = config.password.as_deref().unwrap_or("");
                     let auth_path =
@@ -1334,18 +1367,23 @@ pub async fn connect_vpn(
                             }
                         } else if line.contains("AUTH_FAILED") {
                             if let Some(tx) = ready_tx_opt.take() {
-                                let _ = tx
-                                    .send(Err("OpenVPN authentication failed (AUTH_FAILED).".into()));
+                                let _ = tx.send(Err(
+                                    "OpenVPN authentication failed (AUTH_FAILED).".into(),
+                                ));
                             }
                         }
-                        let _ = log_out.send(LogEvent::now("host", "info", format!("[VPN] {line}")));
+                        let _ =
+                            log_out.send(LogEvent::now("host", "info", format!("[VPN] {line}")));
                     }
                     if let Some(tx) = ready_tx_opt.take() {
                         let _ = tx.send(Err("OpenVPN exited before completing handshake.".into()));
                     } else if connected && ks_enabled {
                         let msg = "OpenVPN process terminated unexpectedly.".to_string();
-                        let _ =
-                            log_out.send(LogEvent::now("host", "error", format!("[KILLSWITCH] {msg}")));
+                        let _ = log_out.send(LogEvent::now(
+                            "host",
+                            "error",
+                            format!("[KILLSWITCH] {msg}"),
+                        ));
                         let _ = killswitch_tx.send(msg);
                     }
                 });
@@ -1468,8 +1506,12 @@ mod tests {
             let conf = format!(
                 "[Interface]\nPrivateKey = {priv_key}\nAddress = 10.64.0.2/32\n{directive}\n[Peer]\nPublicKey = {pub_key}\nEndpoint = 198.51.100.10:51820\n"
             );
-            let err = parse_wireguard_conf(&conf).expect_err(&format!("expected rejection for `{directive}`"));
-            assert!(err.contains("disallowed shell hook"), "unexpected err: {err}");
+            let err = parse_wireguard_conf(&conf)
+                .expect_err(&format!("expected rejection for `{directive}`"));
+            assert!(
+                err.contains("disallowed shell hook"),
+                "unexpected err: {err}"
+            );
         }
 
         // Commented-out directives (# or ;) must not be falsely rejected
@@ -1520,7 +1562,10 @@ mod tests {
             let ovpn = format!("{base}{line}\n");
             let err = validate_openvpn_conf(&ovpn)
                 .expect_err(&format!("expected rejection for `{line}`"));
-            assert!(err.contains("disallowed directive"), "unexpected err: {err}");
+            assert!(
+                err.contains("disallowed directive"),
+                "unexpected err: {err}"
+            );
         }
 
         // Commented lines are allowed
@@ -1547,10 +1592,8 @@ mod tests {
 
         // Create a temporary binary in a user temp dir and ensure both
         // resolve_privileged_binary_in_dirs and resolve_system_privileged_binary reject it
-        let dir = std::env::temp_dir().join(format!(
-            "streampeer-priv-bin-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("streampeer-priv-bin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake_bin = dir.join("streampeer-test-wg-quick");
@@ -1571,10 +1614,8 @@ mod tests {
     fn ephemeral_vpn_secret_files_created_with_0600_mode() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!(
-            "streampeer-vpn-perm-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("streampeer-vpn-perm-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
         let wg_path = write_ephemeral_secret_file_in_dir(&dir, "spwg0.conf", b"secret-wg").unwrap();
@@ -1607,8 +1648,12 @@ mod tests {
         let ok_v6 = b"HTTP/1.0 200 OK\r\n\r\n2001:db8::1";
         assert_eq!(parse_exit_ip_http_response(ok_v6).unwrap(), "2001:db8::1");
 
-        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nc\r\n198.51.100.7\r\n0\r\n\r\n";
-        assert_eq!(parse_exit_ip_http_response(chunked).unwrap(), "198.51.100.7");
+        let chunked =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nc\r\n198.51.100.7\r\n0\r\n\r\n";
+        assert_eq!(
+            parse_exit_ip_http_response(chunked).unwrap(),
+            "198.51.100.7"
+        );
 
         let html = b"HTTP/1.1 200 OK\r\n\r\n<html>captive portal</html>";
         assert!(parse_exit_ip_http_response(html).is_err());
@@ -1657,9 +1702,11 @@ mod tests {
             let n = sock.read(&mut buf).await.unwrap();
             let got_pw = String::from_utf8_lossy(&buf[..n]).trim().to_string();
             assert_eq!(got_pw, expected_pw);
-            sock.write_all(b"SUCCESS: password is correct\r\n>INFO:OpenVPN Management Interface\r\n")
-                .await
-                .unwrap();
+            sock.write_all(
+                b"SUCCESS: password is correct\r\n>INFO:OpenVPN Management Interface\r\n",
+            )
+            .await
+            .unwrap();
 
             let n2 = sock.read(&mut buf).await.unwrap();
             let cmd = String::from_utf8_lossy(&buf[..n2]);
@@ -1696,10 +1743,8 @@ mod tests {
         ));
 
         // Linux sysfs mock
-        let root = std::env::temp_dir().join(format!(
-            "streampeer-sysfs-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("streampeer-sysfs-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let iface = root.join("spwg0");
         std::fs::create_dir_all(&iface).unwrap();
@@ -1727,10 +1772,8 @@ mod tests {
 
     #[test]
     fn vpn_ram_dir_never_falls_back_to_disk_on_macos_or_linux() {
-        let root = std::env::temp_dir().join(format!(
-            "streampeer-ramdir-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("streampeer-ramdir-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mac_ram = root.join("StreamPeerRAM");
         let linux_shm = root.join("shm");

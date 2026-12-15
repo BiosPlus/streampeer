@@ -92,7 +92,11 @@ pub fn mount_macos_ram_disk() -> Result<(PathBuf, Option<String>), String> {
 
     if !attach.status.success() {
         let stderr = String::from_utf8_lossy(&attach.stderr);
-        return Err(format!("hdiutil attach exited {}: {}", attach.status, stderr.trim()));
+        return Err(format!(
+            "hdiutil attach exited {}: {}",
+            attach.status,
+            stderr.trim()
+        ));
     }
 
     let stdout = String::from_utf8_lossy(&attach.stdout);
@@ -200,8 +204,7 @@ fn create_owner_only_dir(dir: &Path) -> Result<(), String> {
     }
     #[cfg(not(unix))]
     {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("create dir {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("create dir {}: {e}", dir.display()))?;
     }
     set_owner_only_perms(dir, true)
 }
@@ -269,8 +272,7 @@ pub fn prepare_hls_dir(hls_dir: &Path, hls_media_key: &[u8; 16]) -> Result<PathB
     clean_dir_contents(hls_dir)?;
 
     let key_path = hls_dir.join(KEY_FILE_NAME);
-    write_secret_file(&key_path, hls_media_key)
-        .map_err(|e| format!("write aes-128 key: {e}"))?;
+    write_secret_file(&key_path, hls_media_key).map_err(|e| format!("write aes-128 key: {e}"))?;
 
     let keyinfo_path = hls_dir.join(KEYINFO_FILE_NAME);
     let content = format!("{LOCAL_KEY_URI}\n{}\n", key_path.display());
@@ -522,10 +524,10 @@ pub async fn start_cloudflared_tunnel(
 pub struct YtdlpOptions {
     pub url: String,
     pub start_time: Option<String>,
-    pub quality: String,       // "360p" | "480p" | "720p" | "1080p" | "1440p" | "best" | "custom"
+    pub quality: String, // "360p" | "480p" | "720p" | "1080p" | "1440p" | "best" | "custom"
     pub custom_format: Option<String>,
-    pub pipe_mode: String,     // "dual-pipe" | "single-pipe" | "direct-url"
-    pub bitrate: String,       // "copy" | "1000k" | "2000k" | "3500k" | "5000k" | "8000k"
+    pub pipe_mode: String, // "dual-pipe" | "single-pipe" | "direct-url"
+    pub bitrate: String,   // "copy" | "1000k" | "2000k" | "3500k" | "5000k" | "8000k"
     pub extra_args: Option<String>,
     pub proxy_url: Option<String>,
 }
@@ -573,7 +575,12 @@ fn quality_max_height(quality: &str) -> Option<u32> {
 
 fn build_single_format(opts: &YtdlpOptions) -> String {
     if opts.quality == "custom" {
-        if let Some(f) = opts.custom_format.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(f) = opts
+            .custom_format
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return f.to_string();
         }
     }
@@ -586,7 +593,12 @@ fn build_single_format(opts: &YtdlpOptions) -> String {
 
 fn build_dual_video_format(opts: &YtdlpOptions) -> String {
     if opts.quality == "custom" {
-        if let Some(f) = opts.custom_format.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(f) = opts
+            .custom_format
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return f.to_string();
         }
     }
@@ -683,7 +695,11 @@ pub fn parse_and_validate_ytdlp_extra_args(raw: &str) -> Result<Vec<String>, Str
             );
         }
         if token.starts_with("--") {
-            let flag = token.split('=').next().unwrap_or(token).to_ascii_lowercase();
+            let flag = token
+                .split('=')
+                .next()
+                .unwrap_or(token)
+                .to_ascii_lowercase();
             if is_blocked_ytdlp_long_flag(&flag) {
                 return Err(format!(
                     "Extra yt-dlp flag `{flag}` is blocked for security reasons (exec, config, file-write, and cookie-file flags are disallowed; use `--cookies-from-browser` for browser cookies)."
@@ -713,7 +729,12 @@ fn append_ytdlp_common_args(args: &mut Vec<String>, opts: &YtdlpOptions) -> Resu
         "--no-progress".into(),
         "--no-warnings".into(),
     ]);
-    if let Some(ss) = opts.start_time.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ss) = opts
+        .start_time
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         args.push("--download-sections".into());
         args.push(format!("*{ss}-inf"));
     }
@@ -721,7 +742,12 @@ fn append_ytdlp_common_args(args: &mut Vec<String>, opts: &YtdlpOptions) -> Resu
         args.push("--proxy".into());
         args.push(p.to_string());
     }
-    if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(extra) = opts
+        .extra_args
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         args.extend(parse_and_validate_ytdlp_extra_args(extra)?);
     }
     Ok(())
@@ -729,16 +755,17 @@ fn append_ytdlp_common_args(args: &mut Vec<String>, opts: &YtdlpOptions) -> Resu
 
 fn build_ytdlp_info_args(opts: &YtdlpOptions) -> Result<Vec<String>, String> {
     let url = validate_ytdlp_url(&opts.url)?;
-    let mut args: Vec<String> = vec![
-        "-J".into(),
-        "--no-playlist".into(),
-        "--no-warnings".into(),
-    ];
+    let mut args: Vec<String> = vec!["-J".into(), "--no-playlist".into(), "--no-warnings".into()];
     if let Some(p) = opts.proxy_url.as_deref().filter(|s| !s.is_empty()) {
         args.push("--proxy".into());
         args.push(p.to_string());
     }
-    if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(extra) = opts
+        .extra_args
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         args.extend(parse_and_validate_ytdlp_extra_args(extra)?);
     }
     args.push("--".into());
@@ -759,7 +786,12 @@ fn build_ytdlp_direct_url_args(opts: &YtdlpOptions, fmt: &str) -> Result<Vec<Str
         args.push("--proxy".into());
         args.push(p.to_string());
     }
-    if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(extra) = opts
+        .extra_args
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         args.extend(parse_and_validate_ytdlp_extra_args(extra)?);
     }
     args.push("--".into());
@@ -1004,7 +1036,12 @@ fn build_ffmpeg_direct_url_args_and_env(
         ff_envs.push(("HTTPS_PROXY", proxy.to_string()));
         ff_envs.push(("ALL_PROXY", proxy.to_string()));
     }
-    if let Some(ss) = opts.start_time.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ss) = opts
+        .start_time
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         ff_args.push("-ss".into());
         ff_args.push(ss.to_string());
     }
@@ -1140,12 +1177,8 @@ pub async fn spawn_ytdlp_pipeline(
                         "Source has no separate DASH audio/video tracks — using Single-Pipe (-f {fmt})."
                     ),
                 ));
-                let mut ytdlp_args = vec![
-                    "--load-info-json".into(),
-                    info_path_str,
-                    "-f".into(),
-                    fmt,
-                ];
+                let mut ytdlp_args =
+                    vec!["--load-info-json".into(), info_path_str, "-f".into(), fmt];
                 append_ytdlp_common_args(&mut ytdlp_args, opts)?;
                 ytdlp_args.extend(["-o".into(), "-".into()]);
 
@@ -1575,7 +1608,9 @@ mod tests {
         );
         assert!(args.windows(2).any(|w| w == ["-map_metadata", "-1"]));
         assert!(args.windows(2).any(|w| w == ["-fflags", "+bitexact"]));
-        assert!(args.windows(2).any(|w| w == ["-metadata", "service_provider="]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["-metadata", "service_provider="]));
         assert!(args.windows(2).any(|w| w == ["-metadata", "service_name="]));
     }
 
@@ -1593,10 +1628,7 @@ mod tests {
     #[test]
     fn prepare_hls_dir_sets_strict_owner_only_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!(
-            "streampeer-perm-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("streampeer-perm-test-{}", std::process::id()));
         let key = [0x42u8; 16];
         let keyinfo = prepare_hls_dir(&dir, &key).unwrap();
         let key_path = dir.join(KEY_FILE_NAME);
@@ -1933,7 +1965,10 @@ mod tests {
     #[test]
     fn direct_url_proxy_plan_enforces_http_and_falls_back_for_socks5() {
         assert_eq!(plan_direct_url_proxy(None), DirectUrlProxyPlan::NoProxy);
-        assert_eq!(plan_direct_url_proxy(Some("   ")), DirectUrlProxyPlan::NoProxy);
+        assert_eq!(
+            plan_direct_url_proxy(Some("   ")),
+            DirectUrlProxyPlan::NoProxy
+        );
         assert_eq!(
             plan_direct_url_proxy(Some("http://alice:pw@127.0.0.1:8080")),
             DirectUrlProxyPlan::HttpProxy("http://alice:pw@127.0.0.1:8080".into())
@@ -1950,7 +1985,10 @@ mod tests {
         ] {
             match plan_direct_url_proxy(Some(socks)) {
                 DirectUrlProxyPlan::FallbackToSinglePipe(msg) => {
-                    assert!(!msg.contains("pw"), "redacted fallback msg leaked secret: {msg}");
+                    assert!(
+                        !msg.contains("pw"),
+                        "redacted fallback msg leaked secret: {msg}"
+                    );
                 }
                 other => panic!("expected FallbackToSinglePipe for `{socks}`, got {other:?}"),
             }
@@ -1990,8 +2028,17 @@ mod tests {
             proxy_flag_idx < input_flag_idx,
             "-http_proxy must appear before -i"
         );
-        assert_eq!(ff_args[proxy_flag_idx + 1], "http://alice:pw@127.0.0.1:8080");
-        for env_name in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        assert_eq!(
+            ff_args[proxy_flag_idx + 1],
+            "http://alice:pw@127.0.0.1:8080"
+        );
+        for env_name in [
+            "http_proxy",
+            "https_proxy",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+        ] {
             assert!(
                 ff_envs
                     .iter()

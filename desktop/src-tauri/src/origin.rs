@@ -291,7 +291,10 @@ fn apply_cors_headers(headers: &mut HeaderMap) {
 fn extract_client_ip(headers: &HeaderMap, remote: SocketAddr) -> String {
     // Only trust proxy forwarding headers when the TCP peer is local loopback (e.g. cloudflared).
     if remote.ip().is_loopback() {
-        if let Some(v) = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()) {
+        if let Some(v) = headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+        {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
                 return trimmed.to_string();
@@ -412,15 +415,27 @@ async fn serve_hls_file(
     if !is_host_preview {
         state.metrics.total_requests.fetch_add(1, Ordering::Relaxed);
         if is_manifest {
-            state.metrics.manifest_requests.fetch_add(1, Ordering::Relaxed);
+            state
+                .metrics
+                .manifest_requests
+                .fetch_add(1, Ordering::Relaxed);
         } else {
-            state.metrics.segment_requests.fetch_add(1, Ordering::Relaxed);
+            state
+                .metrics
+                .segment_requests
+                .fetch_add(1, Ordering::Relaxed);
         }
 
         let client_ip = extract_client_ip(&headers, remote);
         if !state.metrics.allow(&client_ip, is_manifest) {
-            state.metrics.rate_limited_429.fetch_add(1, Ordering::Relaxed);
-            let mut resp = (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded: use P2P swarm")
+            state
+                .metrics
+                .rate_limited_429
+                .fetch_add(1, Ordering::Relaxed);
+            let mut resp = (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate limit exceeded: use P2P swarm",
+            )
                 .into_response();
             apply_cors_headers(resp.headers_mut());
             resp.headers_mut()
@@ -494,7 +509,11 @@ async fn ws_screencast_handler(
     State(state): State<ServerState>,
 ) -> Response {
     if !remote.ip().is_loopback() {
-        return (StatusCode::FORBIDDEN, "screencast requires loopback connection").into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            "screencast requires loopback connection",
+        )
+            .into_response();
     }
 
     let origin = headers
@@ -546,9 +565,15 @@ mod tests {
         assert!(!is_allowed_screencast_origin(""));
         assert!(!is_allowed_screencast_origin("null"));
         assert!(!is_allowed_screencast_origin("https://evil.example"));
-        assert!(!is_allowed_screencast_origin("http://localhost.evil.example"));
-        assert!(!is_allowed_screencast_origin("http://127.0.0.1.evil.example:1420"));
-        assert!(!is_allowed_screencast_origin("http://localhost@evil.example"));
+        assert!(!is_allowed_screencast_origin(
+            "http://localhost.evil.example"
+        ));
+        assert!(!is_allowed_screencast_origin(
+            "http://127.0.0.1.evil.example:1420"
+        ));
+        assert!(!is_allowed_screencast_origin(
+            "http://localhost@evil.example"
+        ));
         assert!(!is_allowed_screencast_origin("file:///etc/passwd"));
     }
 
@@ -588,7 +613,10 @@ mod tests {
 
         // Local web viewer origin should still be counted as a real viewer
         let mut viewer_headers = HeaderMap::new();
-        viewer_headers.insert(header::ORIGIN, HeaderValue::from_static("http://localhost:5173"));
+        viewer_headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://localhost:5173"),
+        );
         assert!(!is_host_preview_request(loopback, &viewer_headers));
 
         // Missing origin is not treated as host preview

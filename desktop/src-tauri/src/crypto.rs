@@ -129,8 +129,13 @@ pub fn derive_keys(passphrase: &str, salt: &[u8]) -> Result<DerivedKeys, CryptoE
     }
 
     let mut master_key = [0u8; 32];
-    pbkdf2::<Hmac<Sha256>>(passphrase.as_bytes(), salt, PBKDF2_ITERATIONS, &mut master_key)
-        .map_err(|_| CryptoError::HkdfFailed)?;
+    pbkdf2::<Hmac<Sha256>>(
+        passphrase.as_bytes(),
+        salt,
+        PBKDF2_ITERATIONS,
+        &mut master_key,
+    )
+    .map_err(|_| CryptoError::HkdfFailed)?;
 
     let hk = Hkdf::<Sha256>::new(Some(salt), &master_key);
 
@@ -174,7 +179,8 @@ pub fn encrypt_invite_v1_with_iv(
     }
 
     let keys = derive_keys(passphrase, salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&keys.invite_key).map_err(|_| CryptoError::EncryptFailed)?;
+    let cipher =
+        Aes256Gcm::new_from_slice(&keys.invite_key).map_err(|_| CryptoError::EncryptFailed)?;
     let nonce = Nonce::from_slice(iv);
     let ciphertext = cipher
         .encrypt(nonce, origin_url.as_bytes())
@@ -206,7 +212,15 @@ pub fn encrypt_invite_v3_with_iv(
     manifest_pub_key: &[u8; ED25519_PUBKEY_SIZE],
     origin_url: &str,
 ) -> Result<(String, DerivedKeys), CryptoError> {
-    encrypt_signed_invite_with_iv(VERSION_V3, passphrase, salt, iv, manifest_pub_key, origin_url, true)
+    encrypt_signed_invite_with_iv(
+        VERSION_V3,
+        passphrase,
+        salt,
+        iv,
+        manifest_pub_key,
+        origin_url,
+        true,
+    )
 }
 
 /// Legacy v2 invite encryption without AAD header authentication.
@@ -230,7 +244,15 @@ pub fn encrypt_invite_v2_with_iv(
     manifest_pub_key: &[u8; ED25519_PUBKEY_SIZE],
     origin_url: &str,
 ) -> Result<(String, DerivedKeys), CryptoError> {
-    encrypt_signed_invite_with_iv(VERSION_V2, passphrase, salt, iv, manifest_pub_key, origin_url, false)
+    encrypt_signed_invite_with_iv(
+        VERSION_V2,
+        passphrase,
+        salt,
+        iv,
+        manifest_pub_key,
+        origin_url,
+        false,
+    )
 }
 
 fn encrypt_signed_invite_with_iv(
@@ -253,7 +275,8 @@ fn encrypt_signed_invite_with_iv(
     }
 
     let keys = derive_keys(passphrase, salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&keys.invite_key).map_err(|_| CryptoError::EncryptFailed)?;
+    let cipher =
+        Aes256Gcm::new_from_slice(&keys.invite_key).map_err(|_| CryptoError::EncryptFailed)?;
     let nonce = Nonce::from_slice(iv);
 
     let mut header = Vec::with_capacity(HEADER_SIZE_V3);
@@ -318,7 +341,8 @@ pub fn decrypt_invite(passphrase: &str, fragment: &str) -> Result<DecryptedInvit
     };
 
     let keys = derive_keys(passphrase, &salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&keys.invite_key).map_err(|_| CryptoError::DecryptionFailed)?;
+    let cipher =
+        Aes256Gcm::new_from_slice(&keys.invite_key).map_err(|_| CryptoError::DecryptionFailed)?;
     let plaintext = cipher
         .decrypt(
             Nonce::from_slice(iv),
@@ -435,7 +459,10 @@ mod tests {
             assert_eq!(hex::encode(keys.hls_media_key), v1.hls_media_key_hex);
             assert_eq!(keys.swarm_id, v1.swarm_id);
             assert_eq!(frag, v1.fragment);
-            assert_eq!(hex::encode(URL_SAFE_NO_PAD.decode(&frag).unwrap()), v1.raw_hex);
+            assert_eq!(
+                hex::encode(URL_SAFE_NO_PAD.decode(&frag).unwrap()),
+                v1.raw_hex
+            );
 
             for input in [v1.fragment.as_str(), &format!("#{}", v1.fragment)] {
                 let dec = decrypt_invite(&v1.passphrase, input).unwrap();
@@ -454,14 +481,9 @@ mod tests {
                 .try_into()
                 .unwrap();
 
-            let (frag, keys) = encrypt_invite_v3_with_iv(
-                &v3.passphrase,
-                &salt,
-                &iv,
-                &pub_bytes,
-                &v3.origin_url,
-            )
-            .unwrap();
+            let (frag, keys) =
+                encrypt_invite_v3_with_iv(&v3.passphrase, &salt, &iv, &pub_bytes, &v3.origin_url)
+                    .unwrap();
             assert_eq!(hex::encode(keys.invite_key), v3.invite_key_hex);
             assert_eq!(hex::encode(keys.hls_media_key), v3.hls_media_key_hex);
             assert_eq!(keys.swarm_id, v3.swarm_id);
