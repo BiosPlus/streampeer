@@ -14,14 +14,14 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Slider } from "@/components/ui/slider";
+import { Badge } from "@streampeer/ui/components/badge";
+import { Button } from "@streampeer/ui/components/button";
+import { Card } from "@streampeer/ui/components/card";
+import { Slider } from "@streampeer/ui/components/slider";
 import {
   createLocalKeyLoaderClass,
   decodeBase64Key,
-} from "@/player/localKeyLoader";
+} from "@streampeer/player-shared";
 import type { SessionInfo } from "@/types";
 import { isTauriRuntime } from "@/utils";
 

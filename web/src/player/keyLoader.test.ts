@@ -11,7 +11,7 @@ import {
   LOCAL_KEY_URI,
   createLocalKeyLoaderClass,
   type LoaderConstructor,
-} from "./keyLoader";
+} from "@streampeer/player-shared";
 import {
   DEFAULT_ANNOUNCE_TRACKERS,
   DEFAULT_RAM_LIMIT_MIB,

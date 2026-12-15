@@ -19,8 +19,8 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Slider } from "@/components/ui/slider";
+import { Button } from "@streampeer/ui/components/button";
+import { Slider } from "@streampeer/ui/components/slider";
 import {
   DEFAULT_BACK_BUFFER_SEC,
   type PieceStatus,

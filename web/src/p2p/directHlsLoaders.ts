@@ -7,8 +7,10 @@ import type {
   LoaderStats,
 } from "hls.js";
 import type { DirectManifestPayload, P2PDirectSwarm } from "./directSwarm";
-import type { LoaderConstructor } from "@/player/keyLoader";
-import { createEmptyLoaderStats } from "@/player/loaderStats";
+import {
+  createEmptyLoaderStats,
+  type LoaderConstructor,
+} from "@streampeer/player-shared";
 
 function makeStats(bytes = 0): LoaderStats {
   const now = typeof performance !== "undefined" ? performance.now() : Date.now();

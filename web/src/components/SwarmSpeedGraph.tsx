@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Badge } from "@streampeer/ui/components/badge";
+import { Button } from "@streampeer/ui/components/button";
 import type { PieceStatus, SwarmStatsSnapshot } from "@/player/streamPlayer";
 import {
   formatBytes,

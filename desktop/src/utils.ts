@@ -1,23 +1,7 @@
+export { formatBps, formatBytes } from "@streampeer/player-shared";
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let idx = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx += 1;
-  }
-  const decimals = idx === 0 ? 0 : value >= 100 ? 0 : value >= 10 ? 1 : 2;
-  return `${value.toFixed(decimals)} ${units[idx]}`;
-}
-
-export function formatBps(bps: number): string {
-  if (!Number.isFinite(bps) || bps <= 0) return "0 B/s";
-  return `${formatBytes(bps)}/s`;
 }
 
 export function formatUptime(totalSec: number): string {

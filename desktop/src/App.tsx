@@ -29,10 +29,10 @@ import {
   Terminal,
   XCircle,
 } from "lucide-react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Alert, AlertDescription, AlertTitle } from "@streampeer/ui/components/alert";
+import { Badge } from "@streampeer/ui/components/badge";
+import { Button } from "@streampeer/ui/components/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@streampeer/ui/components/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { BroadcastSourceTab } from "@/components/BroadcastSourceTab";
 import { SettingsTab } from "@/components/SettingsTab";

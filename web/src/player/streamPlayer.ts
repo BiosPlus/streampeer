@@ -24,7 +24,10 @@ import {
   ManifestGossipBus,
   createSignedManifestLoaderClass,
 } from "../p2p/manifestGossip";
-import { createLocalKeyLoaderClass, type LoaderConstructor } from "./keyLoader";
+import {
+  createLocalKeyLoaderClass,
+  type LoaderConstructor,
+} from "@streampeer/player-shared";
 
 export const DEFAULT_ANNOUNCE_TRACKERS: readonly string[] = [
   "wss://tracker.webtorrent.dev",

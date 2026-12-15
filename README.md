@@ -31,11 +31,25 @@ Broadcasters run the native Linux/macOS desktop app (`streampeer-desktop`, built
 
 ## Development Commands
 
+### Root Task Runner & Workspace Tooling
+
+The repository uses npm workspaces (`packages/ui`, `packages/player-shared`, `web`, `desktop`), a root `Makefile`, `biome.json`, `.editorconfig`, and `rust-toolchain.toml`.
+
+```bash
+make help        # List all targets
+make check       # Typecheck, lint, test, and verify version consistency across web, desktop, and host
+make test        # Run web Vitest, desktop Vitest, host Go (-race), and desktop Rust tests
+make lint        # Run cargo fmt/clippy, gofmt/go vet, shellcheck, and Biome (if installed)
+make fmt         # Format Go, Rust, and TS/TSX/JSON sources
+make build       # Build web, desktop frontend, desktop Rust binary, and host Go binary
+```
+
 ### Desktop Broadcaster (`desktop/`)
 
 ```bash
 npm --prefix desktop install
 npm --prefix desktop run typecheck
+npm --prefix desktop test
 npm --prefix desktop run build
 cargo test --manifest-path desktop/src-tauri/Cargo.toml
 ```

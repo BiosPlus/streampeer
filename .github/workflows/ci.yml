@@ -141,7 +141,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
+          cache-dependency-path: |
+            desktop/package-lock.json
+            web/package-lock.json
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -156,8 +158,14 @@ jobs:
       - name: Install desktop frontend dependencies
         run: npm --prefix desktop ci
 
+      - name: Install web dependencies for shared Vitest runner
+        run: npm --prefix web ci
+
       - name: Typecheck desktop frontend
         run: npm --prefix desktop run typecheck
+
+      - name: Run desktop frontend tests
+        run: npm --prefix desktop test
 
       - name: Build desktop frontend
         run: npm --prefix desktop run build

@@ -7,8 +7,10 @@ import type {
   LoaderStats,
 } from "hls.js";
 import { verifyManifestSignature } from "@/crypto";
-import type { LoaderConstructor } from "@/player/keyLoader";
-import { createEmptyLoaderStats } from "@/player/loaderStats";
+import {
+  createEmptyLoaderStats,
+  type LoaderConstructor,
+} from "@streampeer/player-shared";
 
 export const MANIFEST_SIG_HEADER = "X-StreamPeer-Sig";
 export const GOSSIP_FRESHNESS_MS = 3000;

@@ -1,9 +1,9 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, Check, Copy, CornerDownLeft, Terminal as TerminalIcon, Trash2 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { Badge } from "@streampeer/ui/components/badge";
+import { Button } from "@streampeer/ui/components/button";
+import { Card } from "@streampeer/ui/components/card";
+import { Input } from "@streampeer/ui/components/input";
 import type { LogEntry, LogSource } from "@/types";
 
 interface TerminalTabProps {

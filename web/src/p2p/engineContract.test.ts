@@ -18,10 +18,10 @@ import {
 } from "./manifestGossip";
 import {
   LOCAL_KEY_URI,
+  createEmptyLoaderStats,
   createLocalKeyLoaderClass,
   type LoaderConstructor,
-} from "@/player/keyLoader";
-import { createEmptyLoaderStats } from "@/player/loaderStats";
+} from "@streampeer/player-shared";
 import { buildCoreP2PConfig } from "@/player/streamPlayer";
 
 async function generateEd25519Pair() {

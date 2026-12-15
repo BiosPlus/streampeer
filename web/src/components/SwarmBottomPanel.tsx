@@ -13,18 +13,18 @@ import {
   Terminal,
   Users,
 } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Alert, AlertDescription } from "@streampeer/ui/components/alert";
+import { Badge } from "@streampeer/ui/components/badge";
+import { Button } from "@streampeer/ui/components/button";
+import { Card } from "@streampeer/ui/components/card";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Input } from "@/components/ui/input";
-import { Slider } from "@/components/ui/slider";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Input } from "@streampeer/ui/components/input";
+import { Slider } from "@streampeer/ui/components/slider";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@streampeer/ui/components/tabs";
 import {
   MAX_RAM_LIMIT_MIB,
   MIN_RAM_LIMIT_MIB,

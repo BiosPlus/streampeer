@@ -1,0 +1,11 @@
+{
+  "name": "@streampeer/player-shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./keyLoader": "./src/keyLoader.ts",
+    "./format": "./src/format.ts"
+  }
+}

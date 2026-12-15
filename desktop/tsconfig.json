@@ -18,7 +18,13 @@
     "noUncheckedIndexedAccess": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@streampeer/ui": ["../packages/ui/src/index.ts"],
+      "@streampeer/ui/*": ["../packages/ui/src/*"],
+      "@streampeer/player-shared": ["../packages/player-shared/src/index.ts"],
+      "@streampeer/player-shared/*": ["../packages/player-shared/src/*"],
+      "vitest": ["../web/node_modules/vitest"],
+      "*": ["./node_modules/@types/*", "./node_modules/*"]
     }
   },
   "include": ["src"]

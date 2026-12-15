@@ -1,5 +1,5 @@
 import * as React from "react"
-import { cn } from "cn"
+import { cn } from "@streampeer/ui/lib/utils"
 import { Switch as SwitchPrimitive } from "radix-ui"
 
 function Switch({

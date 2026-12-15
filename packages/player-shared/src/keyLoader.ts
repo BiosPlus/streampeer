@@ -18,6 +18,29 @@ export type LoaderConstructor<T extends LoaderContext = LoaderContext> = new (
 ) => Loader<T>;
 
 /**
+ * Creates a fresh `hls.js` `LoaderStats` object, optionally seeded with byte
+ * counts and a loading timestamp.
+ */
+export function createEmptyLoaderStats(options?: {
+  bytes?: number;
+  now?: number;
+}): LoaderStats {
+  const bytes = options?.bytes ?? 0;
+  const now = options?.now ?? 0;
+  return {
+    aborted: false,
+    loaded: bytes,
+    retry: 0,
+    total: bytes,
+    chunkCount: bytes > 0 ? 1 : 0,
+    bwEstimate: 0,
+    loading: { start: now, first: now, end: now },
+    parsing: { start: 0, end: 0 },
+    buffering: { start: 0, first: 0, end: 0 },
+  };
+}
+
+/**
  * Decodes a base64-encoded 16-byte AES-128 key returned by the local Tauri IPC
  * command `get_preview_key`. Returns `null` if malformed or not 16 bytes.
  */
@@ -37,25 +60,11 @@ export function decodeBase64Key(base64: string): Uint8Array | null {
   }
 }
 
-function createEmptyStats(now = 0): LoaderStats {
-  return {
-    aborted: false,
-    loaded: 0,
-    retry: 0,
-    total: 0,
-    chunkCount: 0,
-    bwEstimate: 0,
-    loading: { start: now, first: now, end: now },
-    parsing: { start: 0, end: 0 },
-    buffering: { start: 0, first: 0, end: 0 },
-  };
-}
-
 /**
  * Wraps an HLS.js loader class so that any request whose URL equals
- * `streampeer://local` is resolved immediately in memory with the active
- * session's 16-byte AES-128 `hls_media_key` ArrayBuffer. All other requests
- * delegate untouched to `BaseLoader`.
+ * `streampeer://local` is resolved immediately in memory with the derived
+ * 16-byte AES-128 media key ArrayBuffer. All other requests delegate
+ * untouched to `BaseLoader`.
  */
 export function createLocalKeyLoaderClass<T extends LoaderContext = LoaderContext>(
   BaseLoader: LoaderConstructor<T>,
@@ -67,7 +76,7 @@ export function createLocalKeyLoaderClass<T extends LoaderContext = LoaderContex
     private handlingLocal = false;
 
     public context: T | null = null;
-    public stats: LoaderStats = createEmptyStats();
+    public stats: LoaderStats = createEmptyLoaderStats();
 
     constructor(config: HlsConfig) {
       this.inner = new BaseLoader(config);
@@ -85,7 +94,7 @@ export function createLocalKeyLoaderClass<T extends LoaderContext = LoaderContex
         this.handlingLocal = true;
         const now =
           typeof performance !== "undefined" ? performance.now() : Date.now();
-        this.stats = createEmptyStats(now);
+        this.stats = createEmptyLoaderStats({ now });
 
         const keyBytes = getHlsMediaKey();
         if (!keyBytes || keyBytes.byteLength !== 16) {

@@ -17,15 +17,15 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Badge } from "@streampeer/ui/components/badge";
+import { Button } from "@streampeer/ui/components/button";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@/components/ui/card";
+} from "@streampeer/ui/components/card";
 import type { BroadcasterStats, EnvStatus, SessionInfo } from "@/types";
 import { formatBps, formatBytes, formatUptime } from "@/utils";
 

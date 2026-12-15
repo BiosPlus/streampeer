@@ -11,24 +11,24 @@ import {
   ShieldCheck,
   KeyRound,
 } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription } from "@streampeer/ui/components/alert";
+import { Badge } from "@streampeer/ui/components/badge";
+import { Button } from "@streampeer/ui/components/button";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@/components/ui/card";
+} from "@streampeer/ui/components/card";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+} from "@streampeer/ui/components/dialog";
+import { Input } from "@streampeer/ui/components/input";
 import { LegalDisclaimerModal } from "@/components/LegalDisclaimerModal";
 import { SwarmBottomPanel } from "@/components/SwarmBottomPanel";
 import { VideoPlayer } from "@/components/VideoPlayer";

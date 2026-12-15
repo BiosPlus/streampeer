@@ -19,17 +19,17 @@ import {
   VolumeX,
   Film,
 } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription } from "@streampeer/ui/components/alert";
+import { Badge } from "@streampeer/ui/components/badge";
+import { Button } from "@streampeer/ui/components/button";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+} from "@streampeer/ui/components/card";
+import { Input } from "@streampeer/ui/components/input";
 import {
   Select,
   SelectContent,

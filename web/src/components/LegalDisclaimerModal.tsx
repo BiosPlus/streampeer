@@ -1,5 +1,5 @@
 import { Scale } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@streampeer/ui/components/button";
 import {
   Dialog,
   DialogContent,
@@ -7,7 +7,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
+} from "@streampeer/ui/components/dialog";
 
 export interface LegalDisclaimerModalProps {
   open: boolean;
