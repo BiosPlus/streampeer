@@ -3693,6 +3693,8 @@ dependencies = [
  "pbkdf2",
  "rand 0.8.8",
  "regex",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3700,7 +3702,9 @@ dependencies = [
  "tauri-build",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.24.0",
+ "webpki-roots 0.26.11",
  "webrtc",
  "zeroize",
 ]

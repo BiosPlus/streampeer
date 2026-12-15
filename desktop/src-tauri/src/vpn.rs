@@ -1,10 +1,14 @@
 use std::{
+    net::IpAddr,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine};
+use rand::{rngs::OsRng, RngCore};
+use rustls_pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -13,9 +17,14 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
+use tokio_rustls::TlsConnector;
 use zeroize::Zeroize;
 
-use crate::pipeline::LogEvent;
+use crate::pipeline::{wipe_secret_file, write_secret_file, LogEvent, MACOS_RAM_MOUNT_ROOT};
+
+pub const EXIT_IP_PROBE_URL: &str = "https://api.ipify.org";
+pub const EXIT_IP_PROBE_HOST: &str = "api.ipify.org";
+pub const EXIT_IP_PROBE_PORT: u16 = 443;
 
 const TRUSTED_SYSTEM_BIN_DIRS: &[&str] = &["/usr/bin", "/usr/sbin", "/bin", "/sbin"];
 
@@ -74,7 +83,7 @@ pub fn resolve_system_privileged_binary(name: &str) -> Result<PathBuf, String> {
     resolve_privileged_binary_in_dirs(name, &dirs)
 }
 
-const VPN_SHM_DIR: &str = "/dev/shm/streampeer-desktop-vpn";
+const VPN_SHM_DIR_NAME: &str = "streampeer-desktop-vpn";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -358,12 +367,43 @@ pub fn redact_secret_url(raw: &str) -> String {
     raw.to_string()
 }
 
-fn vpn_shm_dir() -> PathBuf {
-    if Path::new("/dev/shm").exists() {
-        PathBuf::from(VPN_SHM_DIR)
+fn vpn_ram_dir_for(
+    is_macos: bool,
+    macos_ram_root: &Path,
+    linux_shm_root: &Path,
+) -> Result<PathBuf, String> {
+    if is_macos {
+        if macos_ram_root.is_dir() {
+            Ok(macos_ram_root.join(VPN_SHM_DIR_NAME))
+        } else {
+            Err(format!(
+                "macOS RAM disk ({}) is not mounted — refusing to write VPN secrets to persistent disk. Mount the RAM disk or use Manual Proxy (SOCKS5 / HTTP) mode.",
+                macos_ram_root.display()
+            ))
+        }
+    } else if linux_shm_root.is_dir() {
+        Ok(linux_shm_root.join(VPN_SHM_DIR_NAME))
     } else {
-        std::env::temp_dir().join("streampeer-desktop-vpn")
+        Err(
+            "RAM-backed tmpfs (/dev/shm) is unavailable — refusing to write VPN secrets to persistent disk. Use Manual Proxy (SOCKS5 / HTTP) mode (credentials stay in memory)."
+                .to_string(),
+        )
     }
+}
+
+/// Resolves the RAM-backed directory for ephemeral VPN secrets, failing closed
+/// instead of silently falling back to disk-backed `std::env::temp_dir()`.
+#[allow(dead_code)]
+fn vpn_ram_dir() -> Result<PathBuf, String> {
+    vpn_ram_dir_for(
+        cfg!(target_os = "macos"),
+        Path::new(MACOS_RAM_MOUNT_ROOT),
+        Path::new("/dev/shm"),
+    )
+}
+
+fn existing_vpn_ram_dir() -> Option<PathBuf> {
+    vpn_ram_dir().ok()
 }
 
 fn set_owner_only_perms(path: &Path, is_dir: bool) {
@@ -379,33 +419,54 @@ fn set_owner_only_perms(path: &Path, is_dir: bool) {
     }
 }
 
+fn create_owner_only_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("create vpn ram dir: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create vpn ram dir: {e}"))?;
+    }
+    set_owner_only_perms(dir, true);
+    Ok(())
+}
+
 pub fn wipe_vpn_shm_dir() {
-    let dir = vpn_shm_dir();
+    let Some(dir) = existing_vpn_ram_dir() else {
+        return;
+    };
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file() {
-            if let Ok(meta) = entry.metadata() {
-                let zeros = vec![0u8; meta.len().min(65536) as usize];
-                let _ = std::fs::write(&path, zeros);
-            }
-            let _ = std::fs::remove_file(&path);
+            wipe_secret_file(&path);
         }
     }
     let _ = std::fs::remove_dir(&dir);
 }
 
-fn write_ephemeral_secret_file(name: &str, content: &str) -> Result<PathBuf, String> {
-    let dir = vpn_shm_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create vpn shm dir: {e}"))?;
-    set_owner_only_perms(&dir, true);
-
+fn write_ephemeral_secret_file_in_dir(
+    dir: &Path,
+    name: &str,
+    content: &[u8],
+) -> Result<PathBuf, String> {
+    create_owner_only_dir(dir)?;
     let path = dir.join(name);
-    std::fs::write(&path, content.as_bytes()).map_err(|e| format!("write ephemeral vpn file: {e}"))?;
-    set_owner_only_perms(&path, false);
+    write_secret_file(&path, content).map_err(|e| format!("write ephemeral vpn file: {e}"))?;
     Ok(path)
+}
+
+fn write_ephemeral_secret_file(name: &str, content: &str) -> Result<PathBuf, String> {
+    let dir = vpn_ram_dir()?;
+    write_ephemeral_secret_file_in_dir(&dir, name, content.as_bytes())
 }
 
 /// Connects a TCP stream to `target_host:target_port` strictly through a SOCKS5 or HTTP CONNECT proxy.
@@ -549,47 +610,386 @@ pub async fn connect_tcp_via_proxy(
     Ok(stream)
 }
 
-/// Probes the current public exit IP over plain HTTP (`api.ipify.org:80`),
-/// routed through `proxy` when configured.
+fn build_exit_ip_tls_connector() -> Result<TlsConnector, String> {
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls_config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("TLS protocol config failed: {e}"))?
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+
+    Ok(TlsConnector::from(Arc::new(tls_config)))
+}
+
+fn decode_chunked_body(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = raw;
+    loop {
+        let line_end = rest.find("\r\n")?;
+        let size_hex = rest[..line_end].split(';').next()?.trim();
+        let size = usize::from_str_radix(size_hex, 16).ok()?;
+        rest = &rest[line_end + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        if rest.len() < size + 2 {
+            return None;
+        }
+        out.push_str(&rest[..size]);
+        rest = &rest[size + 2..];
+    }
+}
+
+fn parse_exit_ip_http_response(raw: &[u8]) -> Result<String, String> {
+    let text = String::from_utf8_lossy(raw);
+    let (headers, raw_body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "Exit IP probe returned malformed HTTP response.".to_string())?;
+    let status_line = headers.lines().next().unwrap_or("");
+    if !status_line.starts_with("HTTP/1.1 200") && !status_line.starts_with("HTTP/1.0 200") {
+        return Err(format!("Exit IP probe returned non-200 status: {status_line}"));
+    }
+
+    let is_chunked = headers.lines().any(|line| {
+        line.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+        })
+    });
+    let decoded = if is_chunked {
+        decode_chunked_body(raw_body)
+            .ok_or_else(|| "Exit IP probe returned invalid chunked body.".to_string())?
+    } else {
+        raw_body.to_string()
+    };
+
+    let body = decoded.trim();
+    if body.is_empty() || body.len() > 64 || body.parse::<IpAddr>().is_err() {
+        return Err("Exit IP probe returned unexpected non-IP response.".into());
+    }
+    Ok(body.to_string())
+}
+
+/// Probes the current public exit IP over HTTPS (`https://api.ipify.org:443`)
+/// with strict TLS certificate verification, routed through `proxy` when configured.
 pub async fn probe_exit_ip(proxy: Option<&ProxySettings>) -> Result<String, String> {
-    let mut stream = if let Some(p) = proxy {
-        connect_tcp_via_proxy(p, "api.ipify.org", 80).await?
+    let tcp_stream = if let Some(p) = proxy {
+        connect_tcp_via_proxy(p, EXIT_IP_PROBE_HOST, EXIT_IP_PROBE_PORT).await?
     } else {
         tokio::time::timeout(
             Duration::from_secs(6),
-            TcpStream::connect(("api.ipify.org", 80)),
+            TcpStream::connect((EXIT_IP_PROBE_HOST, EXIT_IP_PROBE_PORT)),
         )
         .await
         .map_err(|_| "Timed out probing exit IP".to_string())?
         .map_err(|e| format!("Exit IP probe failed: {e}"))?
     };
 
-    let req = "GET / HTTP/1.1\r\nHost: api.ipify.org\r\nUser-Agent: streampeer\r\nConnection: close\r\n\r\n";
-    stream
+    let connector = build_exit_ip_tls_connector()?;
+    let server_name = ServerName::try_from(EXIT_IP_PROBE_HOST)
+        .map_err(|_| "Invalid TLS server name for exit IP probe.".to_string())?
+        .to_owned();
+    let mut tls_stream = tokio::time::timeout(
+        Duration::from_secs(8),
+        connector.connect(server_name, tcp_stream),
+    )
+    .await
+    .map_err(|_| "Timed out during TLS handshake for exit IP probe".to_string())?
+    .map_err(|e| format!("Exit IP probe TLS verification failed: {e}"))?;
+
+    let req = format!(
+        "GET / HTTP/1.1\r\nHost: {EXIT_IP_PROBE_HOST}\r\nUser-Agent: streampeer\r\nAccept: text/plain\r\nConnection: close\r\n\r\n"
+    );
+    tls_stream
         .write_all(req.as_bytes())
         .await
         .map_err(|e| format!("Exit IP probe write failed: {e}"))?;
+    tls_stream
+        .flush()
+        .await
+        .map_err(|e| format!("Exit IP probe flush failed: {e}"))?;
 
     let mut buf = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(6), stream.read_to_end(&mut buf)).await;
-    let text = String::from_utf8_lossy(&buf);
-    let body = text
-        .split("\r\n\r\n")
-        .nth(1)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if body.is_empty() || body.len() > 64 {
-        return Err("Exit IP probe returned unexpected response.".into());
+    let read_res = tokio::time::timeout(Duration::from_secs(6), tls_stream.read_to_end(&mut buf))
+        .await
+        .map_err(|_| "Timed out reading exit IP probe response".to_string())?;
+    if let Err(e) = read_res {
+        // Some servers close TCP after Connection: close without sending TLS close_notify.
+        let has_headers = buf.windows(4).any(|w| w == b"\r\n\r\n");
+        if e.kind() != std::io::ErrorKind::UnexpectedEof || !has_headers {
+            return Err(format!("Exit IP probe read failed: {e}"));
+        }
     }
-    Ok(body)
+
+    parse_exit_ip_http_response(&buf)
+}
+
+fn is_valid_iface_name(iface: &str) -> bool {
+    !iface.is_empty()
+        && !iface.contains('/')
+        && !iface.contains('\\')
+        && iface != "."
+        && iface != ".."
+}
+
+#[allow(dead_code)]
+fn check_linux_sysfs_iface(sys_net_root: &Path, iface: &str) -> bool {
+    if !is_valid_iface_name(iface) {
+        return false;
+    }
+    let iface_dir = sys_net_root.join(iface);
+    if !iface_dir.exists() {
+        return false;
+    }
+    if let Ok(state) = std::fs::read_to_string(iface_dir.join("operstate")) {
+        if state.trim().eq_ignore_ascii_case("down") {
+            return false;
+        }
+    }
+    if let Ok(flags_raw) = std::fs::read_to_string(iface_dir.join("flags")) {
+        let trimmed = flags_raw.trim();
+        let hex_str = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
+        if let Ok(flags) = u32::from_str_radix(hex_str, 16) {
+            // IFF_UP == 0x1
+            if (flags & 0x1) == 0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[allow(dead_code)]
+fn parse_ifconfig_is_up(stdout: &str) -> bool {
+    for line in stdout.lines() {
+        if let (Some(start), Some(end)) = (line.find('<'), line.find('>')) {
+            if start < end {
+                let flags = &line[start + 1..end];
+                if flags.split(',').any(|f| f.trim().eq_ignore_ascii_case("UP")) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[allow(dead_code)]
+async fn is_interface_up(iface: &str) -> bool {
+    if !is_valid_iface_name(iface) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        check_linux_sysfs_iface(Path::new("/sys/class/net"), iface)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let ifconfig_bin = if Path::new("/sbin/ifconfig").is_file() {
+            "/sbin/ifconfig"
+        } else {
+            "ifconfig"
+        };
+        if let Ok(out) = Command::new(ifconfig_bin).arg(iface).output().await {
+            if out.status.success() && parse_ifconfig_is_up(&String::from_utf8_lossy(&out.stdout)) {
+                return true;
+            }
+        }
+        if let Ok(wg_bin) = resolve_system_privileged_binary("wg") {
+            if let Ok(out) = Command::new(wg_bin).args(["show", iface]).output().await {
+                return out.status.success();
+            }
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        false
+    }
+}
+
+#[allow(dead_code)]
+fn generate_mgmt_password() -> String {
+    let mut bytes = [0u8; 24];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+#[allow(dead_code)]
+fn reserve_ephemeral_loopback_port() -> Result<u16, String> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("reserve OpenVPN management port: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("read OpenVPN management port: {e}"))?
+        .port();
+    Ok(port)
+}
+
+#[allow(dead_code)]
+fn parse_pid_file(raw: &str) -> Result<u32, String> {
+    let pid = raw
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "Invalid OpenVPN PID file contents.".to_string())?;
+    if pid <= 1 {
+        return Err("Refusing unsafe PID <= 1 from OpenVPN PID file.".into());
+    }
+    Ok(pid)
+}
+
+async fn send_openvpn_mgmt_sigterm(port: u16, password: &str) -> Result<(), String> {
+    let mut stream = tokio::time::timeout(
+        Duration::from_secs(2),
+        TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map_err(|_| "Timed out connecting to OpenVPN management interface".to_string())?
+    .map_err(|e| format!("OpenVPN management connect failed: {e}"))?;
+
+    // Wait for `ENTER PASSWORD:` prompt (sent without trailing newline).
+    let mut prompt_buf = Vec::with_capacity(256);
+    let mut tmp = [0u8; 256];
+    let prompt_res = tokio::time::timeout(Duration::from_millis(800), async {
+        loop {
+            let n = stream.read(&mut tmp).await?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "management socket closed before password prompt",
+                ));
+            }
+            prompt_buf.extend_from_slice(&tmp[..n]);
+            if String::from_utf8_lossy(&prompt_buf).contains("ENTER PASSWORD:") {
+                return Ok(());
+            }
+            if prompt_buf.len() > 2048 {
+                return Ok(());
+            }
+        }
+    })
+    .await;
+    if let Err(_) | Ok(Err(_)) = prompt_res {
+        return Err("OpenVPN management did not prompt for password.".into());
+    }
+
+    let auth_line = format!("{password}\r\n");
+    stream
+        .write_all(auth_line.as_bytes())
+        .await
+        .map_err(|e| format!("OpenVPN management auth write failed: {e}"))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| format!("OpenVPN management auth flush failed: {e}"))?;
+
+    let mut auth_buf = Vec::with_capacity(512);
+    let auth_ok = tokio::time::timeout(Duration::from_millis(800), async {
+        loop {
+            let n = stream.read(&mut tmp).await?;
+            if n == 0 {
+                return Ok::<bool, std::io::Error>(false);
+            }
+            auth_buf.extend_from_slice(&tmp[..n]);
+            let text = String::from_utf8_lossy(&auth_buf);
+            if text.contains("SUCCESS:") {
+                return Ok(true);
+            }
+            if text.contains("ERROR:") {
+                return Ok(false);
+            }
+            if auth_buf.len() > 4096 {
+                return Ok(false);
+            }
+        }
+    })
+    .await;
+    match auth_ok {
+        Ok(Ok(true)) => {}
+        _ => return Err("OpenVPN management authentication failed.".into()),
+    }
+
+    stream
+        .write_all(b"signal SIGTERM\r\n")
+        .await
+        .map_err(|e| format!("OpenVPN management signal write failed: {e}"))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| format!("OpenVPN management signal flush failed: {e}"))?;
+
+    let _ = tokio::time::timeout(Duration::from_millis(500), stream.read(&mut tmp)).await;
+    Ok(())
+}
+
+struct OpenVpnHandle {
+    child: Child,
+    mgmt_port: u16,
+    mgmt_password: String,
+    pid_path: PathBuf,
+    used_pkexec: bool,
+}
+
+impl Drop for OpenVpnHandle {
+    fn drop(&mut self) {
+        self.mgmt_password.zeroize();
+    }
+}
+
+async fn stop_openvpn_process(mut handle: OpenVpnHandle) {
+    let mgmt_ok = if handle.mgmt_port != 0 && !handle.mgmt_password.is_empty() {
+        send_openvpn_mgmt_sigterm(handle.mgmt_port, &handle.mgmt_password)
+            .await
+            .is_ok()
+    } else {
+        false
+    };
+    handle.mgmt_password.zeroize();
+
+    if mgmt_ok
+        && tokio::time::timeout(Duration::from_secs(3), handle.child.wait())
+            .await
+            .is_ok()
+    {
+        return;
+    }
+
+    if let Ok(Some(_)) = handle.child.try_wait() {
+        return;
+    }
+
+    if handle.used_pkexec {
+        if let Ok(raw_pid) = std::fs::read_to_string(&handle.pid_path) {
+            if let Ok(pid) = parse_pid_file(&raw_pid) {
+                if let (Ok(pkexec_bin), Ok(kill_bin)) = (
+                    resolve_system_privileged_binary("pkexec"),
+                    resolve_system_privileged_binary("kill"),
+                ) {
+                    let _ = Command::new(pkexec_bin)
+                        .arg(kill_bin)
+                        .args(["-TERM", &pid.to_string()])
+                        .output()
+                        .await;
+                    let _ = tokio::time::timeout(Duration::from_secs(3), handle.child.wait()).await;
+                    return;
+                }
+            }
+        }
+    }
+
+    let _ = handle.child.kill().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), handle.child.wait()).await;
 }
 
 pub struct ActiveVpn {
     pub status: VpnStatus,
     pub routing: VpnRoutingContext,
     wg_conf_path: Option<PathBuf>,
-    ovpn_child: Option<Child>,
+    ovpn_handle: Option<OpenVpnHandle>,
     monitor_task: Option<JoinHandle<()>>,
 }
 
@@ -598,9 +998,8 @@ impl ActiveVpn {
         if let Some(t) = self.monitor_task.take() {
             t.abort();
         }
-        if let Some(mut child) = self.ovpn_child.take() {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+        if let Some(ovpn) = self.ovpn_handle.take() {
+            stop_openvpn_process(ovpn).await;
         }
         if let Some(wg_path) = self.wg_conf_path.take() {
             if let Ok(wg_bin) = resolve_system_privileged_binary("wg-quick") {
@@ -710,240 +1109,302 @@ pub async fn connect_vpn(
                     proxy: Some(proxy),
                 },
                 wg_conf_path: None,
-                ovpn_child: None,
+                ovpn_handle: None,
                 monitor_task: Some(monitor_task),
             })
         }
         "wireguard" => {
-            let raw = config
-                .config_text
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "WireGuard .conf content is required.".to_string())?;
-            let parsed = parse_wireguard_conf(raw)?;
-
-            let wg_bin = resolve_system_privileged_binary("wg-quick").map_err(|_| {
-                "wireguard-tools (`wg-quick`) was not found in trusted root-owned system paths (/usr/bin, /usr/sbin, /bin, /sbin). Install it (e.g. `sudo pacman -S wireguard-tools` or `sudo apt install wireguard-tools`) or use Manual Proxy / OpenVPN."
-                    .to_string()
-            })?;
-
-            let conf_path = write_ephemeral_secret_file("spwg0.conf", raw)?;
-            let _ = log_tx.send(LogEvent::now(
-                "host",
-                "info",
-                format!(
-                    "[VPN] Bringing up WireGuard tunnel spwg0 -> {}…",
-                    parsed.endpoint
-                ),
-            ));
-
-            let mut cmd = if let Ok(pkexec_bin) = resolve_system_privileged_binary("pkexec") {
-                let mut c = Command::new(pkexec_bin);
-                c.arg(&wg_bin)
-                    .args(["up", &conf_path.display().to_string()]);
-                c
-            } else {
-                let mut c = Command::new(&wg_bin);
-                c.args(["up", &conf_path.display().to_string()]);
-                c
-            };
-            let output = cmd
-                .output()
-                .await
-                .map_err(|e| format!("Failed launching wg-quick: {e}"))?;
-            if !output.status.success() {
-                wipe_vpn_shm_dir();
-                let err_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                return Err(format!("wg-quick failed: {err_txt}"));
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (config, log_tx, killswitch_tx);
+                return Err(if cfg!(target_os = "macos") {
+                    "Built-in WireGuard tunnel elevation is currently Linux-only (macOS does not provide pkexec). Connect using your WireGuard macOS app, or switch to Manual Proxy (SOCKS5 / HTTP) which works cross-platform without root."
+                        .to_string()
+                } else {
+                    "Built-in WireGuard tunnel elevation is currently Linux-only. Use an external VPN client or switch to Manual Proxy (SOCKS5 / HTTP)."
+                        .to_string()
+                });
             }
 
-            let exit_ip = probe_exit_ip(None).await.ok();
-            let _ = log_tx.send(LogEvent::now(
-                "host",
-                "info",
-                format!(
-                    "[VPN] WireGuard spwg0 up (exit IP: {})",
-                    exit_ip.as_deref().unwrap_or("verifying")
-                ),
-            ));
+            #[cfg(target_os = "linux")]
+            {
+                let raw = config
+                    .config_text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "WireGuard .conf content is required.".to_string())?;
+                let parsed = parse_wireguard_conf(raw)?;
 
-            let ks_enabled = config.killswitch;
-            let log_for_monitor = log_tx.clone();
-            let monitor_task = tokio::spawn(async move {
-                let mut interval = tokio::time::interval(Duration::from_secs(10));
-                interval.tick().await;
-                loop {
+                let wg_bin = resolve_system_privileged_binary("wg-quick").map_err(|_| {
+                    "wireguard-tools (`wg-quick`) was not found in trusted root-owned system paths (/usr/bin, /usr/sbin, /bin, /sbin). Install it (e.g. `sudo pacman -S wireguard-tools` or `sudo apt install wireguard-tools`) or use Manual Proxy / OpenVPN."
+                        .to_string()
+                })?;
+
+                let conf_path = write_ephemeral_secret_file("spwg0.conf", raw)?;
+                let _ = log_tx.send(LogEvent::now(
+                    "host",
+                    "info",
+                    format!(
+                        "[VPN] Bringing up WireGuard tunnel spwg0 -> {}…",
+                        parsed.endpoint
+                    ),
+                ));
+
+                let mut cmd = if let Ok(pkexec_bin) = resolve_system_privileged_binary("pkexec") {
+                    let mut c = Command::new(pkexec_bin);
+                    c.arg(&wg_bin)
+                        .args(["up", &conf_path.display().to_string()]);
+                    c
+                } else {
+                    let mut c = Command::new(&wg_bin);
+                    c.args(["up", &conf_path.display().to_string()]);
+                    c
+                };
+                let output = cmd
+                    .output()
+                    .await
+                    .map_err(|e| format!("Failed launching wg-quick: {e}"))?;
+                if !output.status.success() {
+                    wipe_vpn_shm_dir();
+                    let err_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                    return Err(format!("wg-quick failed: {err_txt}"));
+                }
+
+                let exit_ip = probe_exit_ip(None).await.ok();
+                let _ = log_tx.send(LogEvent::now(
+                    "host",
+                    "info",
+                    format!(
+                        "[VPN] WireGuard spwg0 up (exit IP: {})",
+                        exit_ip.as_deref().unwrap_or("verifying")
+                    ),
+                ));
+
+                let ks_enabled = config.killswitch;
+                let log_for_monitor = log_tx.clone();
+                let monitor_task = tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(Duration::from_secs(10));
                     interval.tick().await;
-                    if !Path::new("/sys/class/net/spwg0").exists() {
-                        let msg = "WireGuard interface spwg0 disappeared.".to_string();
-                        let _ = log_for_monitor.send(LogEvent::now(
-                            "host",
-                            "error",
-                            format!("[KILLSWITCH] {msg}"),
-                        ));
-                        if ks_enabled {
-                            let _ = killswitch_tx.send(msg);
-                            break;
+                    loop {
+                        interval.tick().await;
+                        if !is_interface_up("spwg0").await {
+                            let msg = "WireGuard interface spwg0 disappeared or went down.".to_string();
+                            let _ = log_for_monitor.send(LogEvent::now(
+                                "host",
+                                "error",
+                                format!("[KILLSWITCH] {msg}"),
+                            ));
+                            if ks_enabled {
+                                let _ = killswitch_tx.send(msg);
+                                break;
+                            }
                         }
                     }
-                }
-            });
+                });
 
-            Ok(ActiveVpn {
-                status: VpnStatus {
-                    mode: "wireguard".into(),
-                    state: "connected".into(),
-                    killswitch: config.killswitch,
-                    exit_ip,
-                    interface_name: Some("spwg0".into()),
-                    endpoint: Some(parsed.endpoint),
-                    detail: Some(format!("WireGuard interface spwg0 ({})", parsed.address)),
-                },
-                routing: VpnRoutingContext {
-                    connected: true,
-                    killswitch: config.killswitch,
-                    interface_name: Some("spwg0".into()),
-                    proxy: None,
-                },
-                wg_conf_path: Some(conf_path),
-                ovpn_child: None,
-                monitor_task: Some(monitor_task),
-            })
+                Ok(ActiveVpn {
+                    status: VpnStatus {
+                        mode: "wireguard".into(),
+                        state: "connected".into(),
+                        killswitch: config.killswitch,
+                        exit_ip,
+                        interface_name: Some("spwg0".into()),
+                        endpoint: Some(parsed.endpoint),
+                        detail: Some(format!("WireGuard interface spwg0 ({})", parsed.address)),
+                    },
+                    routing: VpnRoutingContext {
+                        connected: true,
+                        killswitch: config.killswitch,
+                        interface_name: Some("spwg0".into()),
+                        proxy: None,
+                    },
+                    wg_conf_path: Some(conf_path),
+                    ovpn_handle: None,
+                    monitor_task: Some(monitor_task),
+                })
+            }
         }
         "openvpn" => {
-            let raw = config
-                .config_text
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "OpenVPN .ovpn content is required.".to_string())?;
-            let remote = validate_openvpn_conf(raw)?;
-
-            let ovpn_bin = resolve_system_privileged_binary("openvpn").map_err(|_| {
-                "`openvpn` binary was not found in trusted root-owned system paths (/usr/bin, /usr/sbin, /bin, /sbin). Install it (e.g. `sudo pacman -S openvpn` or `sudo apt install openvpn`)."
-                    .to_string()
-            })?;
-
-            let ovpn_path = write_ephemeral_secret_file("client.ovpn", raw)?;
-            let mut args = vec![
-                "--config".to_string(),
-                ovpn_path.display().to_string(),
-                "--dev".to_string(),
-                "tun_sp0".to_string(),
-                "--script-security".to_string(),
-                "0".to_string(),
-            ];
-
-            if let Some(u) = config.username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let p = config.password.as_deref().unwrap_or("");
-                let auth_path = write_ephemeral_secret_file("auth.txt", &format!("{u}\n{p}\n"))?;
-                args.push("--auth-user-pass".to_string());
-                args.push(auth_path.display().to_string());
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (config, log_tx, killswitch_tx);
+                return Err(if cfg!(target_os = "macos") {
+                    "Built-in OpenVPN tunnel elevation is currently Linux-only (macOS does not provide pkexec). Connect using your OpenVPN macOS app, or switch to Manual Proxy (SOCKS5 / HTTP) which works cross-platform without root."
+                        .to_string()
+                } else {
+                    "Built-in OpenVPN tunnel elevation is currently Linux-only. Use an external VPN client or switch to Manual Proxy (SOCKS5 / HTTP)."
+                        .to_string()
+                });
             }
 
-            let _ = log_tx.send(LogEvent::now(
-                "host",
-                "info",
-                format!("[VPN] Starting OpenVPN tunnel -> {remote}…"),
-            ));
+            #[cfg(target_os = "linux")]
+            {
+                let raw = config
+                    .config_text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "OpenVPN .ovpn content is required.".to_string())?;
+                let remote = validate_openvpn_conf(raw)?;
 
-            let mut cmd = if let Ok(pkexec_bin) = resolve_system_privileged_binary("pkexec") {
-                let mut c = Command::new(pkexec_bin);
-                c.arg(&ovpn_bin).args(&args);
-                c
-            } else {
-                let mut c = Command::new(&ovpn_bin);
-                c.args(&args);
-                c
-            };
-            let mut child = cmd
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .map_err(|e| format!("Failed launching openvpn: {e}"))?;
+                let ovpn_bin = resolve_system_privileged_binary("openvpn").map_err(|_| {
+                    "`openvpn` binary was not found in trusted root-owned system paths (/usr/bin, /usr/sbin, /bin, /sbin). Install it (e.g. `sudo pacman -S openvpn` or `sudo apt install openvpn`)."
+                        .to_string()
+                })?;
 
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| "OpenVPN stdout unavailable".to_string())?;
-            let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
-            let mut ready_tx_opt = Some(ready_tx);
-            let log_out = log_tx.clone();
-            let ks_enabled = config.killswitch;
+                let ovpn_path = write_ephemeral_secret_file("client.ovpn", raw)?;
+                let pid_path = vpn_ram_dir()?.join("openvpn.pid");
+                let _ = std::fs::remove_file(&pid_path);
 
-            let monitor_task = tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
-                let mut connected = false;
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if line.contains("Initialization Sequence Completed") {
-                        connected = true;
-                        if let Some(tx) = ready_tx_opt.take() {
-                            let _ = tx.send(Ok(()));
+                let mgmt_port = reserve_ephemeral_loopback_port()?;
+                let mut mgmt_password = generate_mgmt_password();
+                let mgmt_pw_path =
+                    write_ephemeral_secret_file("ovpn-mgmt.pw", &format!("{mgmt_password}\n"))?;
+
+                let mut args = vec![
+                    "--config".to_string(),
+                    ovpn_path.display().to_string(),
+                    "--dev".to_string(),
+                    "tun_sp0".to_string(),
+                    "--script-security".to_string(),
+                    "0".to_string(),
+                    "--writepid".to_string(),
+                    pid_path.display().to_string(),
+                    "--management".to_string(),
+                    "127.0.0.1".to_string(),
+                    mgmt_port.to_string(),
+                    mgmt_pw_path.display().to_string(),
+                ];
+
+                if let Some(u) = config.username.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    let p = config.password.as_deref().unwrap_or("");
+                    let auth_path =
+                        write_ephemeral_secret_file("auth.txt", &format!("{u}\n{p}\n"))?;
+                    args.push("--auth-user-pass".to_string());
+                    args.push(auth_path.display().to_string());
+                }
+
+                let _ = log_tx.send(LogEvent::now(
+                    "host",
+                    "info",
+                    format!("[VPN] Starting OpenVPN tunnel -> {remote}…"),
+                ));
+
+                let pkexec_bin = resolve_system_privileged_binary("pkexec").ok();
+                let used_pkexec = pkexec_bin.is_some();
+                let mut cmd = if let Some(pkexec) = pkexec_bin {
+                    let mut c = Command::new(pkexec);
+                    c.arg(&ovpn_bin).args(&args);
+                    c
+                } else {
+                    let mut c = Command::new(&ovpn_bin);
+                    c.args(&args);
+                    c
+                };
+                let mut child = cmd
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(!used_pkexec)
+                    .spawn()
+                    .map_err(|e| {
+                        mgmt_password.zeroize();
+                        wipe_vpn_shm_dir();
+                        format!("Failed launching openvpn: {e}")
+                    })?;
+
+                let stdout = child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| "OpenVPN stdout unavailable".to_string())?;
+                let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
+                let mut ready_tx_opt = Some(ready_tx);
+                let log_out = log_tx.clone();
+                let ks_enabled = config.killswitch;
+
+                let monitor_task = tokio::spawn(async move {
+                    let mut lines = BufReader::new(stdout).lines();
+                    let mut connected = false;
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if line.contains("Initialization Sequence Completed") {
+                            connected = true;
+                            if let Some(tx) = ready_tx_opt.take() {
+                                let _ = tx.send(Ok(()));
+                            }
+                        } else if line.contains("AUTH_FAILED") {
+                            if let Some(tx) = ready_tx_opt.take() {
+                                let _ = tx
+                                    .send(Err("OpenVPN authentication failed (AUTH_FAILED).".into()));
+                            }
                         }
-                    } else if line.contains("AUTH_FAILED") {
-                        if let Some(tx) = ready_tx_opt.take() {
-                            let _ = tx.send(Err("OpenVPN authentication failed (AUTH_FAILED).".into()));
-                        }
+                        let _ = log_out.send(LogEvent::now("host", "info", format!("[VPN] {line}")));
                     }
-                    let _ = log_out.send(LogEvent::now("host", "info", format!("[VPN] {line}")));
-                }
-                if let Some(tx) = ready_tx_opt.take() {
-                    let _ = tx.send(Err("OpenVPN exited before completing handshake.".into()));
-                } else if connected && ks_enabled {
-                    let msg = "OpenVPN process terminated unexpectedly.".to_string();
-                    let _ = log_out.send(LogEvent::now("host", "error", format!("[KILLSWITCH] {msg}")));
-                    let _ = killswitch_tx.send(msg);
-                }
-            });
+                    if let Some(tx) = ready_tx_opt.take() {
+                        let _ = tx.send(Err("OpenVPN exited before completing handshake.".into()));
+                    } else if connected && ks_enabled {
+                        let msg = "OpenVPN process terminated unexpectedly.".to_string();
+                        let _ =
+                            log_out.send(LogEvent::now("host", "error", format!("[KILLSWITCH] {msg}")));
+                        let _ = killswitch_tx.send(msg);
+                    }
+                });
 
-            match tokio::time::timeout(Duration::from_secs(30), ready_rx).await {
-                Ok(Ok(Ok(()))) => {}
-                Ok(Ok(Err(e))) => {
-                    monitor_task.abort();
-                    let _ = child.kill().await;
-                    wipe_vpn_shm_dir();
-                    return Err(e);
+                let ovpn_handle = OpenVpnHandle {
+                    child,
+                    mgmt_port,
+                    mgmt_password,
+                    pid_path,
+                    used_pkexec,
+                };
+
+                match tokio::time::timeout(Duration::from_secs(30), ready_rx).await {
+                    Ok(Ok(Ok(()))) => {}
+                    Ok(Ok(Err(e))) => {
+                        monitor_task.abort();
+                        stop_openvpn_process(ovpn_handle).await;
+                        wipe_vpn_shm_dir();
+                        return Err(e);
+                    }
+                    _ => {
+                        monitor_task.abort();
+                        stop_openvpn_process(ovpn_handle).await;
+                        wipe_vpn_shm_dir();
+                        return Err("Timed out waiting 30s for OpenVPN handshake.".into());
+                    }
                 }
-                _ => {
-                    monitor_task.abort();
-                    let _ = child.kill().await;
-                    wipe_vpn_shm_dir();
-                    return Err("Timed out waiting 30s for OpenVPN handshake.".into());
-                }
+
+                let exit_ip = probe_exit_ip(None).await.ok();
+                let _ = log_tx.send(LogEvent::now(
+                    "host",
+                    "info",
+                    format!(
+                        "[VPN] OpenVPN tun_sp0 connected (exit IP: {})",
+                        exit_ip.as_deref().unwrap_or("verifying")
+                    ),
+                ));
+
+                Ok(ActiveVpn {
+                    status: VpnStatus {
+                        mode: "openvpn".into(),
+                        state: "connected".into(),
+                        killswitch: config.killswitch,
+                        exit_ip,
+                        interface_name: Some("tun_sp0".into()),
+                        endpoint: Some(remote),
+                        detail: Some("OpenVPN interface tun_sp0 active".into()),
+                    },
+                    routing: VpnRoutingContext {
+                        connected: true,
+                        killswitch: config.killswitch,
+                        interface_name: Some("tun_sp0".into()),
+                        proxy: None,
+                    },
+                    wg_conf_path: None,
+                    ovpn_handle: Some(ovpn_handle),
+                    monitor_task: Some(monitor_task),
+                })
             }
-
-            let exit_ip = probe_exit_ip(None).await.ok();
-            let _ = log_tx.send(LogEvent::now(
-                "host",
-                "info",
-                format!(
-                    "[VPN] OpenVPN tun_sp0 connected (exit IP: {})",
-                    exit_ip.as_deref().unwrap_or("verifying")
-                ),
-            ));
-
-            Ok(ActiveVpn {
-                status: VpnStatus {
-                    mode: "openvpn".into(),
-                    state: "connected".into(),
-                    killswitch: config.killswitch,
-                    exit_ip,
-                    interface_name: Some("tun_sp0".into()),
-                    endpoint: Some(remote),
-                    detail: Some("OpenVPN interface tun_sp0 active".into()),
-                },
-                routing: VpnRoutingContext {
-                    connected: true,
-                    killswitch: config.killswitch,
-                    interface_name: Some("tun_sp0".into()),
-                    proxy: None,
-                },
-                wg_conf_path: None,
-                ovpn_child: Some(child),
-                monitor_task: Some(monitor_task),
-            })
         }
         other => Err(format!("Unsupported VPN mode: {other}")),
     }
@@ -1103,5 +1564,200 @@ mod tests {
         assert!(resolve_system_privileged_binary("").is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ephemeral_vpn_secret_files_created_with_0600_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "streampeer-vpn-perm-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let wg_path = write_ephemeral_secret_file_in_dir(&dir, "spwg0.conf", b"secret-wg").unwrap();
+        let auth_path = write_ephemeral_secret_file_in_dir(&dir, "auth.txt", b"u\np\n").unwrap();
+
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&wg_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&auth_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exit_ip_probe_uses_https_and_parses_validated_responses() {
+        assert!(EXIT_IP_PROBE_URL.starts_with("https://"));
+        assert_eq!(EXIT_IP_PROBE_PORT, 443);
+
+        let ok_v4 = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n203.0.113.42\n";
+        assert_eq!(parse_exit_ip_http_response(ok_v4).unwrap(), "203.0.113.42");
+
+        let ok_v6 = b"HTTP/1.0 200 OK\r\n\r\n2001:db8::1";
+        assert_eq!(parse_exit_ip_http_response(ok_v6).unwrap(), "2001:db8::1");
+
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nc\r\n198.51.100.7\r\n0\r\n\r\n";
+        assert_eq!(parse_exit_ip_http_response(chunked).unwrap(), "198.51.100.7");
+
+        let html = b"HTTP/1.1 200 OK\r\n\r\n<html>captive portal</html>";
+        assert!(parse_exit_ip_http_response(html).is_err());
+
+        let err_502 = b"HTTP/1.1 502 Bad Gateway\r\n\r\n203.0.113.42";
+        assert!(parse_exit_ip_http_response(err_502).is_err());
+
+        // TLS connector with webpki-roots builds cleanly
+        assert!(build_exit_ip_tls_connector().is_ok());
+    }
+
+    #[tokio::test]
+    async fn exit_ip_probe_tls_rejects_plaintext_or_untrusted_server() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\n\r\n1.2.3.4").await;
+            }
+        });
+
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let connector = build_exit_ip_tls_connector().unwrap();
+        let server_name = ServerName::try_from(EXIT_IP_PROBE_HOST).unwrap().to_owned();
+        assert!(
+            connector.connect(server_name, tcp).await.is_err(),
+            "plaintext or untrusted TLS server must be rejected"
+        );
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn openvpn_mgmt_sigterm_authenticates_and_sends_signal() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let secret = generate_mgmt_password();
+        assert_eq!(secret.len(), 48);
+
+        let expected_pw = secret.clone();
+        let mock_ovpn = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            // OpenVPN sends `ENTER PASSWORD:` without trailing newline
+            sock.write_all(b"ENTER PASSWORD:").await.unwrap();
+            let mut buf = [0u8; 256];
+            let n = sock.read(&mut buf).await.unwrap();
+            let got_pw = String::from_utf8_lossy(&buf[..n]).trim().to_string();
+            assert_eq!(got_pw, expected_pw);
+            sock.write_all(b"SUCCESS: password is correct\r\n>INFO:OpenVPN Management Interface\r\n")
+                .await
+                .unwrap();
+
+            let n2 = sock.read(&mut buf).await.unwrap();
+            let cmd = String::from_utf8_lossy(&buf[..n2]);
+            assert!(cmd.contains("signal SIGTERM"), "unexpected mgmt cmd: {cmd}");
+            sock.write_all(b"SUCCESS: signal SIGTERM thrown\r\n")
+                .await
+                .unwrap();
+        });
+
+        send_openvpn_mgmt_sigterm(port, &secret)
+            .await
+            .expect("mgmt sigterm should succeed");
+        mock_ovpn.await.unwrap();
+    }
+
+    #[test]
+    fn pid_file_parser_validates_positive_pids() {
+        assert_eq!(parse_pid_file("12345\n").unwrap(), 12345);
+        assert!(parse_pid_file("0").is_err());
+        assert!(parse_pid_file("1").is_err());
+        assert!(parse_pid_file("-9").is_err());
+        assert!(parse_pid_file("123; id").is_err());
+        assert!(parse_pid_file("").is_err());
+    }
+
+    #[test]
+    fn cross_platform_interface_up_checks_work() {
+        // macOS ifconfig output parsing
+        assert!(parse_ifconfig_is_up(
+            "utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1420\n\tinet 10.64.0.2 --> 10.64.0.2 netmask 0xffffffff"
+        ));
+        assert!(!parse_ifconfig_is_up(
+            "utun4: flags=8050<POINTOPOINT,RUNNING,MULTICAST> mtu 1420"
+        ));
+
+        // Linux sysfs mock
+        let root = std::env::temp_dir().join(format!(
+            "streampeer-sysfs-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let iface = root.join("spwg0");
+        std::fs::create_dir_all(&iface).unwrap();
+
+        // WireGuard on Linux reports operstate = unknown with IFF_UP (0x91)
+        std::fs::write(iface.join("operstate"), "unknown\n").unwrap();
+        std::fs::write(iface.join("flags"), "0x91\n").unwrap();
+        assert!(check_linux_sysfs_iface(&root, "spwg0"));
+
+        // Down operstate
+        std::fs::write(iface.join("operstate"), "down\n").unwrap();
+        assert!(!check_linux_sysfs_iface(&root, "spwg0"));
+
+        // Missing IFF_UP bit in flags
+        std::fs::write(iface.join("operstate"), "unknown\n").unwrap();
+        std::fs::write(iface.join("flags"), "0x90\n").unwrap();
+        assert!(!check_linux_sysfs_iface(&root, "spwg0"));
+
+        // Non-existent interface
+        assert!(!check_linux_sysfs_iface(&root, "spwg99"));
+        assert!(!check_linux_sysfs_iface(&root, "../eth0"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vpn_ram_dir_never_falls_back_to_disk_on_macos_or_linux() {
+        let root = std::env::temp_dir().join(format!(
+            "streampeer-ramdir-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mac_ram = root.join("StreamPeerRAM");
+        let linux_shm = root.join("shm");
+        let missing = root.join("does-not-exist");
+
+        // Missing RAM disk on macOS fails closed (never falls back to temp_dir)
+        let mac_err = vpn_ram_dir_for(true, &missing, &linux_shm).unwrap_err();
+        assert!(mac_err.contains("refusing to write VPN secrets"));
+
+        // Present RAM disk on macOS resolves inside StreamPeerRAM
+        std::fs::create_dir_all(&mac_ram).unwrap();
+        assert_eq!(
+            vpn_ram_dir_for(true, &mac_ram, &missing).unwrap(),
+            mac_ram.join(VPN_SHM_DIR_NAME)
+        );
+
+        // Missing /dev/shm on Linux fails closed
+        let linux_err = vpn_ram_dir_for(false, &mac_ram, &missing).unwrap_err();
+        assert!(linux_err.contains("refusing to write VPN secrets"));
+
+        // Present /dev/shm on Linux resolves inside /dev/shm
+        std::fs::create_dir_all(&linux_shm).unwrap();
+        assert_eq!(
+            vpn_ram_dir_for(false, &missing, &linux_shm).unwrap(),
+            linux_shm.join(VPN_SHM_DIR_NAME)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

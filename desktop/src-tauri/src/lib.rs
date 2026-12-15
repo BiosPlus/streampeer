@@ -54,6 +54,8 @@ pub struct EnvStatus {
     pub ytdlp: bool,
     pub openvpn: bool,
     pub wg_quick: bool,
+    pub vpn_tunnel_supported: bool,
+    pub platform: String,
     pub ram_disk_path: String,
 }
 
@@ -283,12 +285,17 @@ impl Default for AppState {
 
 #[tauri::command]
 fn check_environment() -> EnvStatus {
+    let vpn_tunnel_supported = cfg!(target_os = "linux");
     EnvStatus {
         ffmpeg: binary_exists("ffmpeg"),
         cloudflared: binary_exists("cloudflared"),
         ytdlp: binary_exists("yt-dlp"),
-        openvpn: crate::vpn::resolve_system_privileged_binary("openvpn").is_ok(),
-        wg_quick: crate::vpn::resolve_system_privileged_binary("wg-quick").is_ok(),
+        openvpn: vpn_tunnel_supported
+            && crate::vpn::resolve_system_privileged_binary("openvpn").is_ok(),
+        wg_quick: vpn_tunnel_supported
+            && crate::vpn::resolve_system_privileged_binary("wg-quick").is_ok(),
+        vpn_tunnel_supported,
+        platform: std::env::consts::OS.to_string(),
         ram_disk_path: default_ram_disk_dir().display().to_string(),
     }
 }

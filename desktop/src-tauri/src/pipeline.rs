@@ -188,6 +188,66 @@ fn set_owner_only_perms(path: &Path, is_dir: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn create_owner_only_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("create dir {}: {e}", dir.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("create dir {}: {e}", dir.display()))?;
+    }
+    set_owner_only_perms(dir, true)
+}
+
+/// Atomically creates a secret file with `0o600` permissions on Unix (`O_CREAT | O_EXCL`)
+/// so the file is never readable with default `0o644` umask permissions (no TOCTOU window).
+pub fn write_secret_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(content)?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, content)
+    }
+}
+
+/// Overwrites an existing secret file with zeros (without recreating missing files) and deletes it.
+pub fn wipe_secret_file(path: &Path) {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.is_file() {
+            if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(path) {
+                use std::io::Write;
+                let zeros = vec![0u8; meta.len().min(65536) as usize];
+                let _ = file.write_all(&zeros);
+                let _ = file.flush();
+            }
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Redacts credentials and query/token parameters from any URLs in log strings
 /// so raw `yt-dlp` resolved CDN URLs or RTMP auth secrets never leak into logs.
 pub fn redact_log_urls(input: &str) -> String {
@@ -205,27 +265,24 @@ pub fn redact_log_urls(input: &str) -> String {
 }
 
 pub fn prepare_hls_dir(hls_dir: &Path, hls_media_key: &[u8; 16]) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(hls_dir).map_err(|e| format!("create hls dir: {e}"))?;
-    set_owner_only_perms(hls_dir, true)?;
+    create_owner_only_dir(hls_dir)?;
     clean_dir_contents(hls_dir)?;
 
     let key_path = hls_dir.join(KEY_FILE_NAME);
-    std::fs::write(&key_path, hls_media_key).map_err(|e| format!("write aes-128 key: {e}"))?;
-    set_owner_only_perms(&key_path, false)?;
+    write_secret_file(&key_path, hls_media_key)
+        .map_err(|e| format!("write aes-128 key: {e}"))?;
 
     let keyinfo_path = hls_dir.join(KEYINFO_FILE_NAME);
     let content = format!("{LOCAL_KEY_URI}\n{}\n", key_path.display());
-    std::fs::write(&keyinfo_path, content).map_err(|e| format!("write key_info: {e}"))?;
-    set_owner_only_perms(&keyinfo_path, false)?;
+    write_secret_file(&keyinfo_path, content.as_bytes())
+        .map_err(|e| format!("write key_info: {e}"))?;
 
     Ok(keyinfo_path)
 }
 
 pub fn cleanup_hls_dir(hls_dir: &Path) {
     let key_path = hls_dir.join(KEY_FILE_NAME);
-    if key_path.exists() {
-        let _ = std::fs::write(&key_path, [0u8; 16]);
-    }
+    wipe_secret_file(&key_path);
     let _ = clean_dir_contents(hls_dir);
 }
 
@@ -815,7 +872,7 @@ async fn extract_ytdlp_info_json(
     let has_separate = info_json_has_separate_streams(&info_val);
 
     let info_path = hls_dir.join(".ytdlp-info.json");
-    std::fs::write(&info_path, &stdout_buf)
+    write_secret_file(&info_path, &stdout_buf)
         .map_err(|e| format!("write yt-dlp metadata to RAM disk: {e}"))?;
 
     Ok((info_path, has_separate))
@@ -900,11 +957,75 @@ fn append_ffmpeg_encode_args(args: &mut Vec<String>, bitrate: &str, segment_time
     ]);
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DirectUrlProxyPlan {
+    NoProxy,
+    HttpProxy(String),
+    FallbackToSinglePipe(String),
+}
+
+fn plan_direct_url_proxy(proxy_url: Option<&str>) -> DirectUrlProxyPlan {
+    let Some(raw) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DirectUrlProxyPlan::NoProxy;
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        DirectUrlProxyPlan::HttpProxy(raw.to_string())
+    } else {
+        DirectUrlProxyPlan::FallbackToSinglePipe(format!(
+            "Direct-URL mode cannot enforce `{}` proxy in FFmpeg; automatically routing through Single-Pipe so yt-dlp handles all proxy traffic.",
+            crate::vpn::redact_secret_url(raw)
+        ))
+    }
+}
+
+fn build_ffmpeg_direct_url_args_and_env(
+    opts: &YtdlpOptions,
+    resolved_url: &str,
+    http_proxy: Option<&str>,
+    hls_dir: &Path,
+    keyinfo_path: &Path,
+    segment_time: u32,
+    list_size: u32,
+) -> (Vec<String>, Vec<(&'static str, String)>) {
+    let mut ff_args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-re".into(),
+    ];
+    let mut ff_envs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(proxy) = http_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        ff_args.push("-http_proxy".into());
+        ff_args.push(proxy.to_string());
+        ff_envs.push(("http_proxy", proxy.to_string()));
+        ff_envs.push(("https_proxy", proxy.to_string()));
+        ff_envs.push(("HTTP_PROXY", proxy.to_string()));
+        ff_envs.push(("HTTPS_PROXY", proxy.to_string()));
+        ff_envs.push(("ALL_PROXY", proxy.to_string()));
+    }
+    if let Some(ss) = opts.start_time.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        ff_args.push("-ss".into());
+        ff_args.push(ss.to_string());
+    }
+    ff_args.extend(["-i".into(), resolved_url.to_string()]);
+    append_ffmpeg_encode_args(&mut ff_args, &opts.bitrate, segment_time);
+    ff_args.extend(common_hls_output_args(
+        hls_dir,
+        keyinfo_path,
+        segment_time,
+        list_size,
+    ));
+    (ff_args, ff_envs)
+}
+
 /// Spawns a `yt-dlp` -> `ffmpeg` pipeline according to `opts.pipe_mode`:
 /// - `"dual-pipe"`: two parallel `yt-dlp -o -` streams (video + audio) bridged over ephemeral
 ///   loopback TCP sockets into `ffmpeg` for true 720p/1080p/1440p/4K DASH playback with zero 403s.
 /// - `"single-pipe"`: single `yt-dlp -o -` piped directly to `ffmpeg -re -i pipe:0`.
-/// - `"direct-url"`: resolves URL via `yt-dlp -g` and passes it straight to `ffmpeg -i <url>`.
+/// - `"direct-url"`: resolves URL via `yt-dlp -g` and passes it straight to `ffmpeg -i <url>`
+///   (forwarding HTTP/HTTPS proxies to FFmpeg, or falling back to `single-pipe` for SOCKS5 so
+///   FFmpeg never bypasses the proxy).
 pub async fn spawn_ytdlp_pipeline(
     opts: &YtdlpOptions,
     hls_dir: &Path,
@@ -914,7 +1035,20 @@ pub async fn spawn_ytdlp_pipeline(
     log_tx: mpsc::UnboundedSender<LogEvent>,
 ) -> Result<(Vec<Child>, Child), String> {
     let sanitized_url = validate_ytdlp_url(&opts.url)?;
-    match opts.pipe_mode.as_str() {
+    let direct_proxy_plan = if opts.pipe_mode == "direct-url" {
+        Some(plan_direct_url_proxy(opts.proxy_url.as_deref()))
+    } else {
+        None
+    };
+    let effective_mode = match &direct_proxy_plan {
+        Some(DirectUrlProxyPlan::FallbackToSinglePipe(reason)) => {
+            let _ = log_tx.send(LogEvent::now("yt-dlp", "warn", reason.clone()));
+            "single-pipe"
+        }
+        _ => opts.pipe_mode.as_str(),
+    };
+
+    match effective_mode {
         "direct-url" => {
             let fmt = build_single_format(opts);
             let ytdlp_args = build_ytdlp_direct_url_args(opts, &fmt)?;
@@ -942,8 +1076,8 @@ pub async fn spawn_ytdlp_pipeline(
             let resolved_url = stdout
                 .lines()
                 .map(str::trim)
-                .find(|l| l.starts_with("http"))
-                .ok_or_else(|| "yt-dlp returned no playable URL".to_string())?;
+                .find(|l| l.starts_with("http://") || l.starts_with("https://"))
+                .ok_or_else(|| "yt-dlp returned no playable HTTP(S) URL".to_string())?;
 
             let _ = log_tx.send(LogEvent::now(
                 "yt-dlp",
@@ -951,30 +1085,30 @@ pub async fn spawn_ytdlp_pipeline(
                 "Resolved direct URL — starting FFmpeg.",
             ));
 
-            let mut ff_args = vec![
-                "-hide_banner".into(),
-                "-loglevel".into(),
-                "warning".into(),
-                "-re".into(),
-            ];
-            if let Some(ss) = opts.start_time.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                ff_args.push("-ss".into());
-                ff_args.push(ss.to_string());
-            }
-            ff_args.extend(["-i".into(), resolved_url.to_string()]);
-            append_ffmpeg_encode_args(&mut ff_args, &opts.bitrate, segment_time);
-            ff_args.extend(common_hls_output_args(
+            let http_proxy = match &direct_proxy_plan {
+                Some(DirectUrlProxyPlan::HttpProxy(p)) => Some(p.as_str()),
+                _ => None,
+            };
+            let (ff_args, ff_envs) = build_ffmpeg_direct_url_args_and_env(
+                opts,
+                resolved_url,
+                http_proxy,
                 hls_dir,
                 keyinfo_path,
                 segment_time,
                 list_size,
-            ));
+            );
 
-            let mut ffmpeg_child = Command::new(resolve_binary("ffmpeg"))
+            let mut ff_cmd = Command::new(resolve_binary("ffmpeg"));
+            ff_cmd
                 .args(&ff_args)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
-                .kill_on_drop(true)
+                .kill_on_drop(true);
+            for (k, v) in ff_envs {
+                ff_cmd.env(k, v);
+            }
+            let mut ffmpeg_child = ff_cmd
                 .spawn()
                 .map_err(|e| format!("spawn ffmpeg yt-dlp direct-url: {e}"))?;
 
@@ -1760,5 +1894,123 @@ mod tests {
             &single_args[len - 2..],
             &["--", "https://www.youtube.com/watch?v=abc"]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_secret_file_creates_0600_atomically_and_overwrites() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "streampeer-secret-file-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        create_owner_only_dir(&dir).unwrap();
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        let secret_path = dir.join("secret.key");
+        write_secret_file(&secret_path, b"first-secret").unwrap();
+        let meta1 = std::fs::metadata(&secret_path).unwrap();
+        assert_eq!(meta1.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&secret_path).unwrap(), b"first-secret");
+
+        // Even if a pre-existing 0o644 file was left behind, write_secret_file replaces it with 0o600
+        std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_secret_file(&secret_path, b"rotated-secret").unwrap();
+        let meta2 = std::fs::metadata(&secret_path).unwrap();
+        assert_eq!(meta2.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&secret_path).unwrap(), b"rotated-secret");
+
+        wipe_secret_file(&secret_path);
+        assert!(!secret_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn direct_url_proxy_plan_enforces_http_and_falls_back_for_socks5() {
+        assert_eq!(plan_direct_url_proxy(None), DirectUrlProxyPlan::NoProxy);
+        assert_eq!(plan_direct_url_proxy(Some("   ")), DirectUrlProxyPlan::NoProxy);
+        assert_eq!(
+            plan_direct_url_proxy(Some("http://alice:pw@127.0.0.1:8080")),
+            DirectUrlProxyPlan::HttpProxy("http://alice:pw@127.0.0.1:8080".into())
+        );
+        assert_eq!(
+            plan_direct_url_proxy(Some("HTTPS://127.0.0.1:8443")),
+            DirectUrlProxyPlan::HttpProxy("HTTPS://127.0.0.1:8443".into())
+        );
+
+        for socks in [
+            "socks5h://alice:pw@127.0.0.1:1080",
+            "socks5://127.0.0.1:1080",
+            "socks4://127.0.0.1:1080",
+        ] {
+            match plan_direct_url_proxy(Some(socks)) {
+                DirectUrlProxyPlan::FallbackToSinglePipe(msg) => {
+                    assert!(!msg.contains("pw"), "redacted fallback msg leaked secret: {msg}");
+                }
+                other => panic!("expected FallbackToSinglePipe for `{socks}`, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn direct_url_forwards_proxy_to_ytdlp_and_ffmpeg() {
+        let mut opts = sample_ytdlp_opts("https://www.youtube.com/watch?v=abc", Some("-4"));
+        opts.pipe_mode = "direct-url".to_string();
+        opts.proxy_url = Some("http://alice:pw@127.0.0.1:8080".to_string());
+
+        let yt_args = build_ytdlp_direct_url_args(&opts, "best").unwrap();
+        assert!(yt_args
+            .windows(2)
+            .any(|w| w == ["--proxy", "http://alice:pw@127.0.0.1:8080"]));
+        assert!(yt_args.iter().any(|a| a == "-4"));
+
+        let (ff_args, ff_envs) = build_ffmpeg_direct_url_args_and_env(
+            &opts,
+            "https://cdn.example.com/media.mp4",
+            Some("http://alice:pw@127.0.0.1:8080"),
+            Path::new("/dev/shm/test-hls"),
+            Path::new("/dev/shm/test-hls/.streampeer.keyinfo"),
+            4,
+            12,
+        );
+        let proxy_flag_idx = ff_args
+            .iter()
+            .position(|a| a == "-http_proxy")
+            .expect("-http_proxy flag missing");
+        let input_flag_idx = ff_args
+            .iter()
+            .position(|a| a == "-i")
+            .expect("-i flag missing");
+        assert!(
+            proxy_flag_idx < input_flag_idx,
+            "-http_proxy must appear before -i"
+        );
+        assert_eq!(ff_args[proxy_flag_idx + 1], "http://alice:pw@127.0.0.1:8080");
+        for env_name in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            assert!(
+                ff_envs
+                    .iter()
+                    .any(|(k, v)| *k == env_name && v == "http://alice:pw@127.0.0.1:8080"),
+                "missing env var {env_name}"
+            );
+        }
+
+        // When no proxy is set, neither -http_proxy nor proxy envs are emitted
+        let (no_proxy_args, no_proxy_envs) = build_ffmpeg_direct_url_args_and_env(
+            &opts,
+            "https://cdn.example.com/media.mp4",
+            None,
+            Path::new("/dev/shm/test-hls"),
+            Path::new("/dev/shm/test-hls/.streampeer.keyinfo"),
+            4,
+            12,
+        );
+        assert!(!no_proxy_args.iter().any(|a| a == "-http_proxy"));
+        assert!(no_proxy_envs.is_empty());
     }
 }

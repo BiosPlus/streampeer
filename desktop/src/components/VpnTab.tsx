@@ -110,6 +110,9 @@ export function VpnTab({
   const isConnected = vpnStatus.state === "connected";
   const isTripped = vpnStatus.state === "killswitch_tripped";
   const locked = isRunning || vpnBusy || isConnected;
+  const tunnelUnsupportedOnOs =
+    Boolean(envStatus && !envStatus.vpnTunnelSupported) &&
+    (mode === "wireguard" || mode === "openvpn");
 
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -217,7 +220,7 @@ export function VpnTab({
               <Button
                 type="button"
                 onClick={handleConnect}
-                disabled={vpnBusy || isRunning || mode === "disabled"}
+                disabled={vpnBusy || isRunning || mode === "disabled" || tunnelUnsupportedOnOs}
                 className="bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-500"
               >
                 {vpnBusy ? (
@@ -321,24 +324,36 @@ export function VpnTab({
           {/* WireGuard / OpenVPN Config Upload + Paste */}
           {(mode === "wireguard" || mode === "openvpn") && (
             <div className="space-y-3 pt-1">
-              {mode === "wireguard" && envStatus && !envStatus.wgQuick && (
+              {tunnelUnsupportedOnOs && (
                 <Alert className="rounded-lg border-amber-500/35 bg-amber-500/10 px-3 py-2 text-amber-200 [&>svg]:text-amber-400">
                   <AlertTriangle aria-hidden="true" />
                   <AlertDescription className="text-xs text-amber-200">
                     <span>
-                      <code>wg-quick</code> was not found on PATH. Install{" "}
+                      Built-in {mode === "wireguard" ? "WireGuard" : "OpenVPN"} tunnel elevation is currently Linux-only (
+                      <code>{envStatus?.platform ?? "this OS"}</code> does not support <code>pkexec</code>). Connect via your external VPN client (and leave this tab on <strong>Disabled</strong>), or use{" "}
+                      <strong>Manual Proxy / Auth</strong> (SOCKS5 / HTTP) which works cross-platform without root privileges.
+                    </span>
+                  </AlertDescription>
+                </Alert>
+              )}
+              {!tunnelUnsupportedOnOs && mode === "wireguard" && envStatus && !envStatus.wgQuick && (
+                <Alert className="rounded-lg border-amber-500/35 bg-amber-500/10 px-3 py-2 text-amber-200 [&>svg]:text-amber-400">
+                  <AlertTriangle aria-hidden="true" />
+                  <AlertDescription className="text-xs text-amber-200">
+                    <span>
+                      Trusted root-owned <code>wg-quick</code> was not found in system paths (<code>/usr/bin</code>, <code>/usr/sbin</code>, <code>/bin</code>, <code>/sbin</code>). Install{" "}
                       <code>wireguard-tools</code> (e.g.{" "}
                       <code>sudo pacman -S wireguard-tools</code>) or use OpenVPN / Manual Proxy.
                     </span>
                   </AlertDescription>
                 </Alert>
               )}
-              {mode === "openvpn" && envStatus && !envStatus.openvpn && (
+              {!tunnelUnsupportedOnOs && mode === "openvpn" && envStatus && !envStatus.openvpn && (
                 <Alert className="rounded-lg border-amber-500/35 bg-amber-500/10 px-3 py-2 text-amber-200 [&>svg]:text-amber-400">
                   <AlertTriangle aria-hidden="true" />
                   <AlertDescription className="text-xs text-amber-200">
                     <span>
-                      <code>openvpn</code> was not found on PATH. Install it (e.g.{" "}
+                      Trusted root-owned <code>openvpn</code> was not found in system paths (<code>/usr/bin</code>, <code>/usr/sbin</code>, <code>/bin</code>, <code>/sbin</code>). Install it (e.g.{" "}
                       <code>sudo pacman -S openvpn</code>) or use Manual Proxy.
                     </span>
                   </AlertDescription>

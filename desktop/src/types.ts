@@ -18,6 +18,8 @@ export interface EnvStatus {
   ytdlp: boolean;
   openvpn: boolean;
   wgQuick: boolean;
+  vpnTunnelSupported: boolean;
+  platform: string;
   ramDiskPath: string;
 }
 
