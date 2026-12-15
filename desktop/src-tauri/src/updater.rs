@@ -194,8 +194,11 @@ pub fn current_platform_key() -> &'static str {
 }
 
 fn parse_https_url(raw: &str) -> Result<HttpsUrl, String> {
-    let rest = raw
-        .trim()
+    let trimmed = raw.trim();
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Update URL contains invalid control or whitespace characters.".into());
+    }
+    let rest = trimmed
         .strip_prefix("https://")
         .ok_or_else(|| "Update URL must use https://.".to_string())?;
     let (authority, path_and_query) = match rest.find('/') {
@@ -499,6 +502,8 @@ mod tests {
         );
 
         assert!(parse_https_url("http://github.com/test").is_err());
+        assert!(parse_https_url("https://github.com/foo\r\nX-Injected: 1").is_err());
+        assert!(parse_https_url("https://github.com/foo bar").is_err());
         assert!(resolve_redirect(&parsed, "http://github.com/downgrade").is_err());
         assert_eq!(
             resolve_redirect(
