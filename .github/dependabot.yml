@@ -7,12 +7,45 @@ updates:
       day: "monday"
       time: "06:00"
       timezone: "UTC"
+    cooldown:
+      default-days: 7
+      semver-patch-days: 3
+      semver-minor-days: 7
+      semver-major-days: 14
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - "dependencies"
+      - "area:frontend"
+      - "type:chore"
     groups:
       media-stack:
+        applies-to: version-updates
         patterns:
           - "p2p-media-loader-*"
           - "hls.js"
+      react-and-ui:
+        applies-to: version-updates
+        patterns:
+          - "react"
+          - "react-dom"
+          - "radix-ui"
+          - "lucide-react"
+          - "tailwindcss"
+          - "@tailwindcss/*"
+          - "clsx"
+          - "tailwind-merge"
+          - "class-variance-authority"
+        update-types:
+          - "minor"
+          - "patch"
+      dev-tooling:
+        applies-to: version-updates
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "npm"
     directory: "/desktop"
@@ -21,7 +54,44 @@ updates:
       day: "monday"
       time: "06:00"
       timezone: "UTC"
+    cooldown:
+      default-days: 7
+      semver-patch-days: 3
+      semver-minor-days: 7
+      semver-major-days: 14
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - "dependencies"
+      - "area:desktop"
+      - "type:chore"
+    groups:
+      tauri-js:
+        applies-to: version-updates
+        patterns:
+          - "@tauri-apps/*"
+      react-and-ui:
+        applies-to: version-updates
+        patterns:
+          - "react"
+          - "react-dom"
+          - "radix-ui"
+          - "lucide-react"
+          - "tailwindcss"
+          - "@tailwindcss/*"
+          - "clsx"
+          - "tailwind-merge"
+          - "class-variance-authority"
+        update-types:
+          - "minor"
+          - "patch"
+      dev-tooling:
+        applies-to: version-updates
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "cargo"
     directory: "/desktop/src-tauri"
@@ -30,7 +100,52 @@ updates:
       day: "monday"
       time: "06:00"
       timezone: "UTC"
+    cooldown:
+      default-days: 7
+      semver-patch-days: 3
+      semver-minor-days: 7
+      semver-major-days: 14
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - "dependencies"
+      - "area:desktop"
+      - "type:chore"
+    groups:
+      tauri:
+        applies-to: version-updates
+        patterns:
+          - "tauri*"
+      crypto:
+        applies-to: version-updates
+        patterns:
+          - "aes-gcm"
+          - "ed25519-dalek"
+          - "pbkdf2"
+          - "hkdf"
+          - "sha2"
+          - "hmac"
+          - "zeroize"
+          - "rand"
+      tls-and-networking:
+        applies-to: version-updates
+        patterns:
+          - "rustls*"
+          - "tokio-rustls"
+          - "webpki-roots"
+          - "tokio*"
+          - "axum*"
+          - "tower*"
+          - "webrtc*"
+        update-types:
+          - "minor"
+          - "patch"
+      minor-and-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "gomod"
     directory: "/host"
@@ -39,7 +154,24 @@ updates:
       day: "monday"
       time: "06:00"
       timezone: "UTC"
+    cooldown:
+      default-days: 7
+      semver-patch-days: 3
+      semver-minor-days: 7
+      semver-major-days: 14
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - "dependencies"
+      - "area:broadcaster"
+      - "type:chore"
+    groups:
+      go-minor-and-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "docker"
     directory: "/host"
@@ -48,7 +180,39 @@ updates:
       day: "monday"
       time: "06:00"
       timezone: "UTC"
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build(deps)"
+    labels:
+      - "dependencies"
+      - "area:infra"
+      - "area:broadcaster"
+      - "type:chore"
+    groups:
+      host-base-images:
+        applies-to: version-updates
+        patterns:
+          - "*"
+
+  - package-ecosystem: "docker-compose"
+    directory: "/host"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "UTC"
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build(deps)"
+    labels:
+      - "dependencies"
+      - "area:infra"
+      - "area:broadcaster"
+      - "type:chore"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -57,4 +221,23 @@ updates:
       day: "monday"
       time: "06:00"
       timezone: "UTC"
+    cooldown:
+      default-days: 7
+      semver-patch-days: 3
+      semver-minor-days: 7
+      semver-major-days: 14
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci(deps)"
+    labels:
+      - "dependencies"
+      - "area:infra"
+      - "type:chore"
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
