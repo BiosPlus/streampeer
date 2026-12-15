@@ -8,6 +8,7 @@ import type {
 } from "hls.js";
 import { verifyManifestSignature } from "@/crypto";
 import type { LoaderConstructor } from "@/player/keyLoader";
+import { createEmptyLoaderStats } from "@/player/loaderStats";
 
 export const MANIFEST_SIG_HEADER = "X-StreamPeer-Sig";
 export const GOSSIP_FRESHNESS_MS = 3000;
@@ -163,55 +164,114 @@ export class ManifestGossipBus {
   }
 }
 
+function readHeaderFromNetworkDetails(
+  networkDetails: unknown,
+  headerName: string
+): string | null {
+  if (!networkDetails || typeof networkDetails !== "object") {
+    return null;
+  }
+
+  const maybeXhr = networkDetails as { getResponseHeader?: unknown };
+  if (typeof maybeXhr.getResponseHeader === "function") {
+    const getHeader = maybeXhr.getResponseHeader as (name: string) => string | null;
+    try {
+      const value =
+        getHeader.call(networkDetails, headerName) ??
+        getHeader.call(networkDetails, headerName.toLowerCase());
+      if (value) return value;
+    } catch {
+      // Ignore closed/invalid XHR header reads
+    }
+  }
+
+  const maybeHeaders = (networkDetails as { headers?: unknown }).headers;
+  if (maybeHeaders && typeof maybeHeaders === "object") {
+    const headersObj = maybeHeaders as { get?: unknown };
+    if (typeof headersObj.get === "function") {
+      const getHeader = headersObj.get as (name: string) => string | null;
+      const value =
+        getHeader.call(maybeHeaders, headerName) ??
+        getHeader.call(maybeHeaders, headerName.toLowerCase());
+      if (value) return value;
+    } else {
+      const target = headerName.toLowerCase();
+      for (const [k, v] of Object.entries(maybeHeaders as Record<string, unknown>)) {
+        if (k.toLowerCase() === target && typeof v === "string" && v) {
+          return v;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
  * Wraps `p2p-media-loader-hlsjs`'s `pLoader` so Ed25519-signed `.m3u8` manifests
  * are verified on HTTP fetch, gossiped to peers, and served from verified peer
  * gossip when fresh to eliminate redundant HTTP origin polling.
  */
-export function createSignedManifestLoaderClass(
-  BasePLoader: LoaderConstructor,
+export function createSignedManifestLoaderClass<T extends LoaderContext = LoaderContext>(
+  BasePLoader: LoaderConstructor<T>,
   gossipBus: ManifestGossipBus | null
-): LoaderConstructor {
+): LoaderConstructor<T> {
   if (!gossipBus) {
     return BasePLoader;
   }
 
-  return class SignedManifestPlaylistLoader implements Loader<LoaderContext> {
-    private readonly inner: Loader<LoaderContext>;
+  return class SignedManifestPlaylistLoader implements Loader<T> {
+    private readonly inner: Loader<T>;
     private localAborted = false;
     private servingGossip = false;
-
-    public context: LoaderContext | null = null;
-    public stats: LoaderStats;
+    private localContext: T | null = null;
+    private gossipStats: LoaderStats = createEmptyLoaderStats();
+    private lastNetworkDetails: unknown = null;
 
     constructor(config: HlsConfig) {
       this.inner = new BasePLoader(config);
-      this.stats = this.inner.stats;
+    }
+
+    public get context(): T | null {
+      return this.servingGossip ? this.localContext : this.inner.context;
+    }
+
+    public set context(value: T | null) {
+      this.localContext = value;
+      if (!this.servingGossip) {
+        this.inner.context = value;
+      }
+    }
+
+    public get stats(): LoaderStats {
+      return this.servingGossip ? this.gossipStats : this.inner.stats;
+    }
+
+    public set stats(value: LoaderStats) {
+      if (this.servingGossip) {
+        this.gossipStats = value;
+      } else {
+        this.inner.stats = value;
+      }
     }
 
     public load(
-      context: LoaderContext,
+      context: T,
       config: LoaderConfiguration,
-      callbacks: LoaderCallbacks<LoaderContext>
+      callbacks: LoaderCallbacks<T>
     ): void {
-      this.context = context;
+      this.localContext = context;
       this.localAborted = false;
+      this.lastNetworkDetails = null;
 
       const fresh = gossipBus.consumeFreshGossip();
       if (fresh) {
         this.servingGossip = true;
         const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-        this.stats = {
-          aborted: false,
-          loaded: fresh.manifestText.length,
-          retry: 0,
-          total: fresh.manifestText.length,
-          chunkCount: 1,
-          bwEstimate: 0,
-          loading: { start: now, first: now, end: now },
-          parsing: { start: 0, end: 0 },
-          buffering: { start: 0, first: 0, end: 0 },
-        };
+        this.gossipStats = createEmptyLoaderStats({
+          bytes: fresh.manifestText.length,
+          now,
+        });
         queueMicrotask(() => {
           if (this.localAborted) return;
           callbacks.onSuccess(
@@ -221,7 +281,7 @@ export function createSignedManifestLoaderClass(
               code: 200,
               text: "OK",
             },
-            this.stats,
+            this.gossipStats,
             context,
             null
           );
@@ -233,12 +293,14 @@ export function createSignedManifestLoaderClass(
       this.inner.load(context, config, {
         ...callbacks,
         onSuccess: (response, stats, ctx, networkDetails) => {
+          this.lastNetworkDetails = networkDetails;
           if (typeof response.data !== "string") {
             callbacks.onSuccess(response, stats, ctx, networkDetails);
             return;
           }
 
           const sig =
+            readHeaderFromNetworkDetails(networkDetails, MANIFEST_SIG_HEADER) ??
             this.inner.getResponseHeader?.(MANIFEST_SIG_HEADER) ??
             this.inner.getResponseHeader?.(MANIFEST_SIG_HEADER.toLowerCase()) ??
             null;
@@ -255,7 +317,8 @@ export function createSignedManifestLoaderClass(
             return;
           }
 
-          void gossipBus.ingest(response.data, sig, "http").then((ok) => {
+          const manifestText = response.data;
+          void gossipBus.ingest(manifestText, sig, "http").then((ok) => {
             if (this.localAborted) return;
             if (!ok) {
               callbacks.onError(
@@ -266,18 +329,17 @@ export function createSignedManifestLoaderClass(
               );
               return;
             }
-            gossipBus.markServed(parseMediaSequence(response.data as string));
+            gossipBus.markServed(parseMediaSequence(manifestText));
             callbacks.onSuccess(response, stats, ctx, networkDetails);
           });
         },
       });
-      this.stats = this.inner.stats;
     }
 
     public abort(): void {
       if (this.servingGossip) {
         this.localAborted = true;
-        this.stats.aborted = true;
+        this.gossipStats.aborted = true;
         return;
       }
       this.inner.abort();
@@ -285,7 +347,8 @@ export function createSignedManifestLoaderClass(
 
     public destroy(): void {
       this.localAborted = true;
-      this.context = null;
+      this.localContext = null;
+      this.lastNetworkDetails = null;
       this.inner.destroy();
     }
 
@@ -294,7 +357,14 @@ export function createSignedManifestLoaderClass(
     }
 
     public getResponseHeader(name: string): string | null {
-      return this.servingGossip ? null : (this.inner.getResponseHeader?.(name) ?? null);
+      if (this.servingGossip) {
+        return null;
+      }
+      return (
+        readHeaderFromNetworkDetails(this.lastNetworkDetails, name) ??
+        this.inner.getResponseHeader?.(name) ??
+        null
+      );
     }
   };
 }

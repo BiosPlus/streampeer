@@ -6,6 +6,7 @@ import type {
   LoaderContext,
   LoaderStats,
 } from "hls.js";
+import { createEmptyLoaderStats } from "./loaderStats";
 
 /**
  * Sentinel HLS #EXT-X-KEY URI intercepted locally by StreamPeer.
@@ -13,21 +14,9 @@ import type {
  */
 export const LOCAL_KEY_URI = "streampeer://local";
 
-export type LoaderConstructor = new (config: HlsConfig) => Loader<LoaderContext>;
-
-function createEmptyStats(): LoaderStats {
-  return {
-    aborted: false,
-    loaded: 0,
-    retry: 0,
-    total: 0,
-    chunkCount: 0,
-    bwEstimate: 0,
-    loading: { start: 0, first: 0, end: 0 },
-    parsing: { start: 0, end: 0 },
-    buffering: { start: 0, first: 0, end: 0 },
-  };
-}
+export type LoaderConstructor<T extends LoaderContext = LoaderContext> = new (
+  config: HlsConfig
+) => Loader<T>;
 
 /**
  * Wraps an HLS.js loader class so that any request whose URL equals
@@ -35,26 +24,26 @@ function createEmptyStats(): LoaderStats {
  * 16-byte AES-128 `hls-media-key` ArrayBuffer. All other requests delegate
  * untouched to `BaseLoader`.
  */
-export function createLocalKeyLoaderClass(
-  BaseLoader: LoaderConstructor,
+export function createLocalKeyLoaderClass<T extends LoaderContext = LoaderContext>(
+  BaseLoader: LoaderConstructor<T>,
   getHlsMediaKey: () => Uint8Array | null
-): LoaderConstructor {
-  return class StreamPeerLocalKeyLoader implements Loader<LoaderContext> {
-    private readonly inner: Loader<LoaderContext>;
+): LoaderConstructor<T> {
+  return class StreamPeerLocalKeyLoader implements Loader<T> {
+    private readonly inner: Loader<T>;
     private localAborted = false;
     private handlingLocal = false;
 
-    public context: LoaderContext | null = null;
-    public stats: LoaderStats = createEmptyStats();
+    public context: T | null = null;
+    public stats: LoaderStats = createEmptyLoaderStats();
 
     constructor(config: HlsConfig) {
       this.inner = new BaseLoader(config);
     }
 
     public load(
-      context: LoaderContext,
+      context: T,
       config: LoaderConfiguration,
-      callbacks: LoaderCallbacks<LoaderContext>
+      callbacks: LoaderCallbacks<T>
     ): void {
       this.context = context;
       this.localAborted = false;
@@ -63,17 +52,7 @@ export function createLocalKeyLoaderClass(
         this.handlingLocal = true;
         const now =
           typeof performance !== "undefined" ? performance.now() : Date.now();
-        this.stats = {
-          aborted: false,
-          loaded: 0,
-          retry: 0,
-          total: 0,
-          chunkCount: 0,
-          bwEstimate: 0,
-          loading: { start: now, first: now, end: now },
-          parsing: { start: 0, end: 0 },
-          buffering: { start: 0, first: 0, end: 0 },
-        };
+        this.stats = createEmptyLoaderStats({ now });
 
         const keyBytes = getHlsMediaKey();
         if (!keyBytes || keyBytes.byteLength !== 16) {

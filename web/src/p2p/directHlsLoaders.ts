@@ -8,20 +8,11 @@ import type {
 } from "hls.js";
 import type { DirectManifestPayload, P2PDirectSwarm } from "./directSwarm";
 import type { LoaderConstructor } from "@/player/keyLoader";
+import { createEmptyLoaderStats } from "@/player/loaderStats";
 
 function makeStats(bytes = 0): LoaderStats {
   const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-  return {
-    aborted: false,
-    loaded: bytes,
-    retry: 0,
-    total: bytes,
-    chunkCount: bytes > 0 ? 1 : 0,
-    bwEstimate: 0,
-    loading: { start: now, first: now, end: now },
-    parsing: { start: 0, end: 0 },
-    buffering: { start: 0, first: 0, end: 0 },
-  };
+  return createEmptyLoaderStats({ bytes, now });
 }
 
 export interface DirectManifestStore {
@@ -33,20 +24,20 @@ export interface DirectManifestStore {
  * hls.js `pLoader` that serves Ed25519-verified `.m3u8` manifests received over
  * WebRTC DataChannels (Peer #0 / peer gossip) without making any HTTP requests.
  */
-export function createDirectP2PPlaylistLoaderClass(
-  store: DirectManifestStore
-): LoaderConstructor {
-  return class DirectP2PPlaylistLoader implements Loader<LoaderContext> {
-    public context: LoaderContext | null = null;
+export function createDirectP2PPlaylistLoaderClass<
+  T extends LoaderContext = LoaderContext,
+>(store: DirectManifestStore): LoaderConstructor<T> {
+  return class DirectP2PPlaylistLoader implements Loader<T> {
+    public context: T | null = null;
     public stats: LoaderStats = makeStats();
     private aborted = false;
 
     constructor(_config: HlsConfig) {}
 
     public load(
-      context: LoaderContext,
+      context: T,
       _config: LoaderConfiguration,
-      callbacks: LoaderCallbacks<LoaderContext>
+      callbacks: LoaderCallbacks<T>
     ): void {
       this.context = context;
       this.aborted = false;
@@ -109,25 +100,27 @@ export function createDirectP2PPlaylistLoaderClass(
  * hls.js `fLoader` that fetches AES-128 encrypted `.ts` segments purely over
  * WebRTC DataChannels (`P2PDirectSwarm`) and caches/re-seeds them to other peers.
  */
-export function createDirectP2PFragmentLoaderClass(
+export function createDirectP2PFragmentLoaderClass<
+  T extends LoaderContext = LoaderContext,
+>(
   swarm: P2PDirectSwarm,
   hooks: {
     onSegmentStart?: (url: string) => void;
     onSegmentLoaded?: (url: string, bytes: number) => void;
     onSegmentError?: (url: string, message: string) => void;
   } = {}
-): LoaderConstructor {
-  return class DirectP2PFragmentLoader implements Loader<LoaderContext> {
-    public context: LoaderContext | null = null;
+): LoaderConstructor<T> {
+  return class DirectP2PFragmentLoader implements Loader<T> {
+    public context: T | null = null;
     public stats: LoaderStats = makeStats();
     private aborted = false;
 
     constructor(_config: HlsConfig) {}
 
     public load(
-      context: LoaderContext,
+      context: T,
       _config: LoaderConfiguration,
-      callbacks: LoaderCallbacks<LoaderContext>
+      callbacks: LoaderCallbacks<T>
     ): void {
       this.context = context;
       this.aborted = false;

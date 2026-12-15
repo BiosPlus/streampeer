@@ -1,4 +1,9 @@
-import Hls, { type HlsConfig } from "hls.js";
+import Hls, {
+  type FragmentLoaderContext,
+  type HlsConfig,
+  type LoaderContext,
+  type PlaylistLoaderContext,
+} from "hls.js";
 import { HlsJsP2PEngine } from "p2p-media-loader-hlsjs";
 import { verifyManifestSignature, type DecryptedInvite } from "../crypto";
 import {
@@ -124,9 +129,9 @@ export function clampRamLimitMiB(value: number): number {
 }
 
 export interface StreamPlayerController {
-  readonly p2pEngine: HlsJsP2PEngine;
+  readonly p2pEngine: HlsJsP2PEngine | null;
   readonly hls: Hls;
-  readonly choking: AttachedChokingController;
+  readonly choking: AttachedChokingController | null;
   getStats: () => SwarmStatsSnapshot;
   setChokedPeerCount: (count: number) => void;
   destroy: () => void;
@@ -157,11 +162,15 @@ export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [
   { urls: "stun:stun.nextcloud.com:443" },
 ];
 
+export type CoreP2PConfig = NonNullable<
+  NonNullable<ConstructorParameters<typeof HlsJsP2PEngine>[0]>["core"]
+>;
+
 export function buildCoreP2PConfig(
   swarmId: string,
   ramLimitMiB: number = DEFAULT_RAM_LIMIT_MIB,
   getLatestSegmentId?: () => number | null
-) {
+): CoreP2PConfig {
   return {
     swarmId,
     announceTrackers: [...DEFAULT_ANNOUNCE_TRACKERS],
@@ -258,6 +267,16 @@ function shortPeer(peerId: string): string {
 function formatLogTime(): string {
   const d = new Date();
   return d.toTimeString().slice(0, 8);
+}
+
+function narrowLoaderConstructor<T extends LoaderContext>(
+  candidate: unknown,
+  label: string
+): LoaderConstructor<T> {
+  if (typeof candidate !== "function") {
+    throw new Error(`Expected ${label} from P2P engine to be a loader constructor`);
+  }
+  return candidate as LoaderConstructor<T>;
 }
 
 export function createStreamPlayer(
@@ -486,136 +505,144 @@ export function createStreamPlayer(
     emitStats();
   }, 1000);
 
-  const p2pEngine = new HlsJsP2PEngine({
-    core: buildCoreP2PConfig(invite.keys.swarmId, ramLimitMiB, () => latestSegmentId),
-  });
-
-  const choking = attachChokingToEngine(p2pEngine, callbacks.chokingPolicy, {
-    onChokedStateChange: (count) => {
-      chokedPeers = count;
-      emitStats();
-    },
-  });
-  chokingRef = choking;
-
-  p2pEngine.addEventListener("onStreamAdded", ({ stream }) => {
-    infoHash = stream.infoHash.slice(0, 8);
-    pushEvent("info", `Announced swarm ${infoHash}… (${stream.streamId}, ${ramLimitMiB} MiB RAM)`);
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onSegmentStart", ({ segment }) => {
-    const dur = Math.max(0, segment.endTime - segment.startTime) || 2;
-    upsertPiece(segment.externalId, "loading", 0, dur);
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onSegmentLoaded", ({ segment, downloadSource, bytesLength }) => {
-    const dur = Math.max(0, segment.endTime - segment.startTime) || 2;
-    upsertPiece(segment.externalId, downloadSource, bytesLength, dur);
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onSegmentError", ({ segment }) => {
-    const dur = Math.max(0, segment.endTime - segment.startTime) || 2;
-    upsertPiece(segment.externalId, "error", 0, dur);
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onStreamRegistrationError", () => {
-    pushEvent("error", "Stream registration failed (P2P inactive)");
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onSegmentRegistryMiss", () => {
-    pushEvent("warn", "Segment registry miss — loaded via HTTP");
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onPeerConnect", ({ peerId, trackerUrl }) => {
-    connectedPeerIds.add(peerId);
-    pushEvent("info", `Peer ${shortPeer(peerId)} connected via ${formatTrackerHost(trackerUrl)}`);
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onPeerClose", ({ peerId }) => {
-    connectedPeerIds.delete(peerId);
-    pushEvent("info", `Peer ${shortPeer(peerId)} disconnected`);
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onPeerConnectError", ({ peerId, trackerUrl, error }) => {
-    peerConnectErrors += 1;
-    pushEvent(
-      "warn",
-      `Peer ${shortPeer(peerId)} ICE/WebRTC failed (${error.type}) via ${formatTrackerHost(trackerUrl)}`
-    );
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onPeerError", ({ peerId, error }) => {
-    pushEvent("warn", `Peer ${shortPeer(peerId)} error: ${error.type}`);
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onPeerWarning", ({ peerId, warning }) => {
-    pushEvent("warn", `Peer ${shortPeer(peerId)} warning: ${warning.type}`);
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onTrackerError", ({ trackerUrl, error }) => {
-    trackerErrors += 1;
-    pushEvent("error", `Tracker ${formatTrackerHost(trackerUrl)}: ${error.type}`);
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onTrackerWarning", ({ trackerUrl, warning }) => {
-    pushEvent("warn", `Tracker ${formatTrackerHost(trackerUrl)}: ${warning.type}`);
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onChunkDownloaded", (bytesLength, downloadSource) => {
-    if (downloadSource === "p2p") {
-      bytesDownloadedP2P += bytesLength;
-    } else {
-      bytesDownloadedHttp += bytesLength;
-    }
-    emitStats();
-  });
-
-  p2pEngine.addEventListener("onChunkUploaded", (bytesLength) => {
-    bytesUploaded += bytesLength;
-    emitStats();
-  });
-
-  const manifestGossip = invite.manifestPubKey
-    ? new ManifestGossipBus(invite.keys.swarmId, invite.manifestPubKey, {
-        onVerified: (snap) => {
-          if (snap.source === "gossip") {
-            pushEvent("info", `Verified Ed25519 manifest #${snap.mediaSequence} via peer gossip`);
-            emitStats();
-          }
-        },
-        onRejected: (reason) => {
-          pushEvent("error", reason);
-          emitStats();
-        },
-      })
-    : null;
-
   const isDirectP2P = isDirectP2POrigin(invite.originUrl);
-  const p2pHlsConfig = p2pEngine.getConfigForHlsJs();
+  let p2pEngine: HlsJsP2PEngine | null = null;
+  let choking: AttachedChokingController | null = null;
+  let p2pHlsConfig: ReturnType<HlsJsP2PEngine["getConfigForHlsJs"]> | null = null;
+
+  if (!isDirectP2P) {
+    p2pEngine = new HlsJsP2PEngine({
+      core: buildCoreP2PConfig(invite.keys.swarmId, ramLimitMiB, () => latestSegmentId),
+    });
+
+    choking = attachChokingToEngine(p2pEngine, callbacks.chokingPolicy, {
+      onChokedStateChange: (count) => {
+        chokedPeers = count;
+        emitStats();
+      },
+    });
+    chokingRef = choking;
+
+    p2pEngine.addEventListener("onStreamAdded", ({ stream }) => {
+      infoHash = stream.infoHash.slice(0, 8);
+      pushEvent("info", `Announced swarm ${infoHash}… (${stream.streamId}, ${ramLimitMiB} MiB RAM)`);
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onSegmentStart", ({ segment }) => {
+      const dur = Math.max(0, segment.endTime - segment.startTime) || 2;
+      upsertPiece(segment.externalId, "loading", 0, dur);
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onSegmentLoaded", ({ segment, downloadSource, bytesLength }) => {
+      const dur = Math.max(0, segment.endTime - segment.startTime) || 2;
+      upsertPiece(segment.externalId, downloadSource, bytesLength, dur);
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onSegmentError", ({ segment }) => {
+      const dur = Math.max(0, segment.endTime - segment.startTime) || 2;
+      upsertPiece(segment.externalId, "error", 0, dur);
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onStreamRegistrationError", () => {
+      pushEvent("error", "Stream registration failed (P2P inactive)");
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onSegmentRegistryMiss", () => {
+      pushEvent("warn", "Segment registry miss — loaded via HTTP");
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onPeerConnect", ({ peerId, trackerUrl }) => {
+      connectedPeerIds.add(peerId);
+      pushEvent("info", `Peer ${shortPeer(peerId)} connected via ${formatTrackerHost(trackerUrl)}`);
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onPeerClose", ({ peerId }) => {
+      connectedPeerIds.delete(peerId);
+      pushEvent("info", `Peer ${shortPeer(peerId)} disconnected`);
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onPeerConnectError", ({ peerId, trackerUrl, error }) => {
+      peerConnectErrors += 1;
+      pushEvent(
+        "warn",
+        `Peer ${shortPeer(peerId)} ICE/WebRTC failed (${error.type}) via ${formatTrackerHost(trackerUrl)}`
+      );
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onPeerError", ({ peerId, error }) => {
+      pushEvent("warn", `Peer ${shortPeer(peerId)} error: ${error.type}`);
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onPeerWarning", ({ peerId, warning }) => {
+      pushEvent("warn", `Peer ${shortPeer(peerId)} warning: ${warning.type}`);
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onTrackerError", ({ trackerUrl, error }) => {
+      trackerErrors += 1;
+      pushEvent("error", `Tracker ${formatTrackerHost(trackerUrl)}: ${error.type}`);
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onTrackerWarning", ({ trackerUrl, warning }) => {
+      pushEvent("warn", `Tracker ${formatTrackerHost(trackerUrl)}: ${warning.type}`);
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onChunkDownloaded", (bytesLength, downloadSource) => {
+      if (downloadSource === "p2p") {
+        bytesDownloadedP2P += bytesLength;
+      } else {
+        bytesDownloadedHttp += bytesLength;
+      }
+      emitStats();
+    });
+
+    p2pEngine.addEventListener("onChunkUploaded", (bytesLength) => {
+      bytesUploaded += bytesLength;
+      emitStats();
+    });
+
+    p2pHlsConfig = p2pEngine.getConfigForHlsJs();
+  }
+
+  const manifestGossip =
+    !isDirectP2P && invite.manifestPubKey
+      ? new ManifestGossipBus(invite.keys.swarmId, invite.manifestPubKey, {
+          onVerified: (snap) => {
+            if (snap.source === "gossip") {
+              pushEvent("info", `Verified Ed25519 manifest #${snap.mediaSequence} via peer gossip`);
+              emitStats();
+            }
+          },
+          onRejected: (reason) => {
+            pushEvent("error", reason);
+            emitStats();
+          },
+        })
+      : null;
+
   const getKey = () => (destroyed ? null : invite.keys.hlsMediaKey);
 
   // Wrap the default loader (used by hls.js for #EXT-X-KEY) so `streampeer://local`
   // is always resolved locally from in-memory HKDF key material.
   const WrappedDefaultLoader = createLocalKeyLoaderClass(
-    Hls.DefaultConfig.loader as unknown as LoaderConstructor,
+    Hls.DefaultConfig.loader,
     getKey
   );
 
-  let WrappedPlaylistLoader: LoaderConstructor;
-  let WrappedFragmentLoader: LoaderConstructor;
+  let WrappedPlaylistLoader: LoaderConstructor<PlaylistLoaderContext>;
+  let WrappedFragmentLoader: LoaderConstructor<FragmentLoaderContext>;
 
   if (isDirectP2P) {
     let latestDirectManifest: DirectManifestPayload | null = null;
@@ -713,9 +740,11 @@ export function createStreamPlayer(
         }),
     };
 
-    WrappedPlaylistLoader = createDirectP2PPlaylistLoaderClass(directManifestStore);
-    WrappedFragmentLoader = createLocalKeyLoaderClass(
-      createDirectP2PFragmentLoaderClass(directSwarm, {
+    WrappedPlaylistLoader = createDirectP2PPlaylistLoaderClass<PlaylistLoaderContext>(
+      directManifestStore
+    );
+    WrappedFragmentLoader = createLocalKeyLoaderClass<FragmentLoaderContext>(
+      createDirectP2PFragmentLoaderClass<FragmentLoaderContext>(directSwarm, {
         onSegmentStart: (url) => {
           const id = extractSegmentSequenceFromUrl(url);
           if (id !== null) {
@@ -742,21 +771,24 @@ export function createStreamPlayer(
       getKey
     );
   } else {
-    WrappedFragmentLoader = createLocalKeyLoaderClass(
-      p2pHlsConfig.fLoader as LoaderConstructor,
+    if (!p2pHlsConfig) {
+      throw new Error("Missing P2P engine HLS configuration");
+    }
+    WrappedFragmentLoader = createLocalKeyLoaderClass<FragmentLoaderContext>(
+      narrowLoaderConstructor<FragmentLoaderContext>(p2pHlsConfig.fLoader, "fLoader"),
       getKey
     );
-    WrappedPlaylistLoader = createSignedManifestLoaderClass(
-      p2pHlsConfig.pLoader as LoaderConstructor,
+    WrappedPlaylistLoader = createSignedManifestLoaderClass<PlaylistLoaderContext>(
+      narrowLoaderConstructor<PlaylistLoaderContext>(p2pHlsConfig.pLoader, "pLoader"),
       manifestGossip
     );
   }
 
   const hlsConfig: Partial<HlsConfig> = {
-    lowLatencyMode: isDirectP2P ? false : p2pHlsConfig.lowLatencyMode,
-    pLoader: WrappedPlaylistLoader as unknown as HlsConfig["pLoader"],
-    fLoader: WrappedFragmentLoader as unknown as HlsConfig["fLoader"],
-    loader: WrappedDefaultLoader as unknown as HlsConfig["loader"],
+    ...(p2pHlsConfig ?? { lowLatencyMode: false }),
+    pLoader: WrappedPlaylistLoader,
+    fLoader: WrappedFragmentLoader,
+    loader: WrappedDefaultLoader,
     liveSyncDurationCount: LIVE_SYNC_DURATION_COUNT,
     liveMaxLatencyDurationCount: LIVE_MAX_LATENCY_DURATION_COUNT,
     backBufferLength: DEFAULT_BACK_BUFFER_SEC,
@@ -769,7 +801,7 @@ export function createStreamPlayer(
   };
 
   const hls = new Hls(hlsConfig);
-  if (!isDirectP2P) {
+  if (p2pEngine) {
     p2pEngine.bindHls(hls);
   }
 
@@ -889,7 +921,7 @@ export function createStreamPlayer(
       manifestGossip?.destroy();
       connectedPeerIds.clear();
       try {
-        choking.destroy();
+        choking?.destroy();
       } catch {
         // Ignore teardown errors
       }
@@ -899,7 +931,7 @@ export function createStreamPlayer(
         // Ignore teardown errors
       }
       try {
-        p2pEngine.destroy();
+        p2pEngine?.destroy();
       } catch {
         // Ignore teardown errors
       }

@@ -21,7 +21,6 @@ import { Slider } from "@/components/ui/slider";
 import {
   createLocalKeyLoaderClass,
   decodeBase64Key,
-  type LoaderConstructor,
 } from "@/player/localKeyLoader";
 import type { SessionInfo } from "@/types";
 import { isTauriRuntime } from "@/utils";
@@ -205,14 +204,13 @@ export function HostPreviewCard({
       const video = videoRef.current;
       if (!video) return;
 
-      const BaseLoader = Hls.DefaultConfig.loader as unknown as LoaderConstructor;
       const LocalKeyLoader = createLocalKeyLoaderClass(
-        BaseLoader,
+        Hls.DefaultConfig.loader,
         () => keyBytesRef.current
       );
 
       const hls = new Hls({
-        loader: LocalKeyLoader as unknown as typeof Hls.DefaultConfig.loader,
+        loader: LocalKeyLoader,
         enableWorker: true,
         lowLatencyMode: false,
         liveSyncDurationCount: 2,
