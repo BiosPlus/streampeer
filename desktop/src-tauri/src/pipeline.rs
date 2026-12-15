@@ -562,7 +562,94 @@ fn build_dual_audio_format(opts: &YtdlpOptions) -> String {
     }
 }
 
-fn append_ytdlp_common_args(args: &mut Vec<String>, opts: &YtdlpOptions) {
+pub fn validate_ytdlp_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("yt-dlp URL is required.".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("yt-dlp URL must not contain whitespace or control characters.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err("yt-dlp URL must start with http:// or https://.".to_string());
+    };
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err("yt-dlp URL must include a valid host after http(s)://.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn is_blocked_ytdlp_long_flag(flag: &str) -> bool {
+    if matches!(flag, "--exec" | "--cookies" | "--alias") {
+        return true;
+    }
+    const BLOCKED_LONG_PREFIXES: &[(&str, &str)] = &[
+        ("--exec-before-download", "--exec-"),
+        ("--config-locations", "--config-loc"),
+        ("--config-location", "--config-loc"),
+        ("--batch-file", "--batch-"),
+        ("--plugin-dirs", "--plugin-dir"),
+        ("--paths", "--path"),
+        ("--output", "--output"),
+        ("--output-na-placeholder", "--output"),
+        ("--write-info-json", "--write-info"),
+        ("--write-annotations", "--write-ann"),
+        ("--write-description", "--write-desc"),
+        ("--write-thumbnail", "--write-thumb"),
+        ("--write-pages", "--write-page"),
+        ("--print-to-file", "--print-to-f"),
+        ("--dump-pages", "--dump-page"),
+        ("--load-info-json", "--load-info"),
+    ];
+    BLOCKED_LONG_PREFIXES.iter().any(|(full, min_prefix)| {
+        flag.starts_with(min_prefix) && full.starts_with(flag)
+            || flag == *full
+            || (*min_prefix == "--output" && flag.starts_with("--output"))
+            || (*min_prefix == "--config-loc" && flag.starts_with("--config-location"))
+            || (*min_prefix == "--plugin-dir" && flag.starts_with("--plugin-dir"))
+            || (*min_prefix == "--exec-" && flag.starts_with("--exec-"))
+    })
+}
+
+pub fn parse_and_validate_ytdlp_extra_args(raw: &str) -> Result<Vec<String>, String> {
+    let tokens = split_shell_args(raw);
+    for token in &tokens {
+        if token == "--" {
+            return Err(
+                "Extra yt-dlp flags cannot contain `--` (end-of-options separator is managed automatically)."
+                    .to_string(),
+            );
+        }
+        if token.starts_with("--") {
+            let flag = token.split('=').next().unwrap_or(token).to_ascii_lowercase();
+            if is_blocked_ytdlp_long_flag(&flag) {
+                return Err(format!(
+                    "Extra yt-dlp flag `{flag}` is blocked for security reasons (exec, config, file-write, and cookie-file flags are disallowed; use `--cookies-from-browser` for browser cookies)."
+                ));
+            }
+        } else if token.starts_with('-') && token.len() > 1 {
+            let chars: Vec<char> = token[1..].chars().collect();
+            let first = chars[0];
+            const VALUE_TAKING_SHORT_FLAGS: &[char] = &['f', 'r', 'R', 'N', 'S', 'u', 'p', 't'];
+            let has_blocked_short = matches!(first, 'a' | 'P' | 'o')
+                || (!VALUE_TAKING_SHORT_FLAGS.contains(&first)
+                    && chars.iter().any(|c| matches!(c, 'a' | 'P' | 'o')));
+            if has_blocked_short {
+                return Err(format!(
+                    "Extra yt-dlp flag `{token}` is blocked for security reasons (file, path, and batch flags `-a`/`-P`/`-o` are disallowed)."
+                ));
+            }
+        }
+    }
+    Ok(tokens)
+}
+
+fn append_ytdlp_common_args(args: &mut Vec<String>, opts: &YtdlpOptions) -> Result<(), String> {
     args.extend([
         "--no-playlist".into(),
         "--no-part".into(),
@@ -578,8 +665,57 @@ fn append_ytdlp_common_args(args: &mut Vec<String>, opts: &YtdlpOptions) {
         args.push(p.to_string());
     }
     if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        args.extend(split_shell_args(extra));
+        args.extend(parse_and_validate_ytdlp_extra_args(extra)?);
     }
+    Ok(())
+}
+
+fn build_ytdlp_info_args(opts: &YtdlpOptions) -> Result<Vec<String>, String> {
+    let url = validate_ytdlp_url(&opts.url)?;
+    let mut args: Vec<String> = vec![
+        "-J".into(),
+        "--no-playlist".into(),
+        "--no-warnings".into(),
+    ];
+    if let Some(p) = opts.proxy_url.as_deref().filter(|s| !s.is_empty()) {
+        args.push("--proxy".into());
+        args.push(p.to_string());
+    }
+    if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        args.extend(parse_and_validate_ytdlp_extra_args(extra)?);
+    }
+    args.push("--".into());
+    args.push(url);
+    Ok(args)
+}
+
+fn build_ytdlp_direct_url_args(opts: &YtdlpOptions, fmt: &str) -> Result<Vec<String>, String> {
+    let url = validate_ytdlp_url(&opts.url)?;
+    let mut args = vec![
+        "--no-playlist".into(),
+        "--no-warnings".into(),
+        "-f".into(),
+        fmt.to_string(),
+        "-g".into(),
+    ];
+    if let Some(p) = opts.proxy_url.as_deref().filter(|s| !s.is_empty()) {
+        args.push("--proxy".into());
+        args.push(p.to_string());
+    }
+    if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        args.extend(parse_and_validate_ytdlp_extra_args(extra)?);
+    }
+    args.push("--".into());
+    args.push(url);
+    Ok(args)
+}
+
+fn build_ytdlp_single_pipe_args(opts: &YtdlpOptions, fmt: &str) -> Result<Vec<String>, String> {
+    let url = validate_ytdlp_url(&opts.url)?;
+    let mut args = vec!["-f".into(), fmt.to_string()];
+    append_ytdlp_common_args(&mut args, opts)?;
+    args.extend(["-o".into(), "-".into(), "--".into(), url]);
+    Ok(args)
 }
 
 /// Checks whether a `yt-dlp -J` JSON payload contains both video-only and audio-only
@@ -611,19 +747,7 @@ async fn extract_ytdlp_info_json(
     hls_dir: &Path,
     log_tx: &mpsc::UnboundedSender<LogEvent>,
 ) -> Result<(PathBuf, bool), String> {
-    let mut args: Vec<String> = vec![
-        "-J".into(),
-        "--no-playlist".into(),
-        "--no-warnings".into(),
-    ];
-    if let Some(p) = opts.proxy_url.as_deref().filter(|s| !s.is_empty()) {
-        args.push("--proxy".into());
-        args.push(p.to_string());
-    }
-    if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        args.extend(split_shell_args(extra));
-    }
-    args.push(opts.url.clone());
+    let args = build_ytdlp_info_args(opts)?;
 
     let mut child = Command::new(resolve_binary("yt-dlp"))
         .args(&args)
@@ -789,33 +913,19 @@ pub async fn spawn_ytdlp_pipeline(
     list_size: u32,
     log_tx: mpsc::UnboundedSender<LogEvent>,
 ) -> Result<(Vec<Child>, Child), String> {
+    let sanitized_url = validate_ytdlp_url(&opts.url)?;
     match opts.pipe_mode.as_str() {
         "direct-url" => {
             let fmt = build_single_format(opts);
+            let ytdlp_args = build_ytdlp_direct_url_args(opts, &fmt)?;
             let _ = log_tx.send(LogEvent::now(
                 "yt-dlp",
                 "info",
                 format!(
                     "Resolving direct URL (-f {fmt}) for {}…",
-                    redact_log_urls(&opts.url)
+                    redact_log_urls(&sanitized_url)
                 ),
             ));
-            let mut ytdlp_args = vec![
-                "--no-playlist".into(),
-                "--no-warnings".into(),
-                "-f".into(),
-                fmt,
-                "-g".into(),
-            ];
-            if let Some(p) = opts.proxy_url.as_deref().filter(|s| !s.is_empty()) {
-                ytdlp_args.push("--proxy".into());
-                ytdlp_args.push(p.to_string());
-            }
-            if let Some(extra) = opts.extra_args.as_deref().map(str::trim).filter(|s| !s.is_empty())
-            {
-                ytdlp_args.extend(split_shell_args(extra));
-            }
-            ytdlp_args.push(opts.url.clone());
 
             let output = Command::new(resolve_binary("yt-dlp"))
                 .args(&ytdlp_args)
@@ -902,7 +1012,7 @@ pub async fn spawn_ytdlp_pipeline(
                     "-f".into(),
                     fmt,
                 ];
-                append_ytdlp_common_args(&mut ytdlp_args, opts);
+                append_ytdlp_common_args(&mut ytdlp_args, opts)?;
                 ytdlp_args.extend(["-o".into(), "-".into()]);
 
                 let mut ytdlp_child = Command::new(resolve_binary("yt-dlp"))
@@ -991,7 +1101,7 @@ pub async fn spawn_ytdlp_pipeline(
                 "-f".into(),
                 vid_fmt,
             ];
-            append_ytdlp_common_args(&mut vid_args, opts);
+            append_ytdlp_common_args(&mut vid_args, opts)?;
             vid_args.extend(["-o".into(), "-".into()]);
 
             let mut aud_args = vec![
@@ -1000,7 +1110,7 @@ pub async fn spawn_ytdlp_pipeline(
                 "-f".into(),
                 aud_fmt,
             ];
-            append_ytdlp_common_args(&mut aud_args, opts);
+            append_ytdlp_common_args(&mut aud_args, opts)?;
             aud_args.extend(["-o".into(), "-".into()]);
 
             let mut vid_child = Command::new(resolve_binary("yt-dlp"))
@@ -1081,9 +1191,7 @@ pub async fn spawn_ytdlp_pipeline(
         _ => {
             // "single-pipe" (default fallback)
             let fmt = build_single_format(opts);
-            let mut ytdlp_args = vec!["-f".into(), fmt.clone()];
-            append_ytdlp_common_args(&mut ytdlp_args, opts);
-            ytdlp_args.extend(["-o".into(), "-".into(), opts.url.clone()]);
+            let ytdlp_args = build_ytdlp_single_pipe_args(opts, &fmt)?;
 
             let _ = log_tx.send(LogEvent::now(
                 "yt-dlp",
@@ -1092,7 +1200,7 @@ pub async fn spawn_ytdlp_pipeline(
                     "Starting Single-Pipe ({}, -f {fmt}, bitrate: {}) for {}…",
                     opts.quality,
                     opts.bitrate,
-                    redact_log_urls(&opts.url)
+                    redact_log_urls(&sanitized_url)
                 ),
             ));
 
@@ -1520,5 +1628,137 @@ mod tests {
             ]
         });
         assert!(!info_json_has_separate_streams(&video_only));
+    }
+
+    fn sample_ytdlp_opts(url: &str, extra_args: Option<&str>) -> YtdlpOptions {
+        YtdlpOptions {
+            url: url.to_string(),
+            start_time: None,
+            quality: "720p".to_string(),
+            custom_format: None,
+            pipe_mode: "single-pipe".to_string(),
+            bitrate: "2000k".to_string(),
+            extra_args: extra_args.map(str::to_string),
+            proxy_url: None,
+        }
+    }
+
+    #[test]
+    fn ytdlp_url_validation_allows_http_https_and_rejects_others() {
+        assert_eq!(
+            validate_ytdlp_url("  https://www.youtube.com/watch?v=dQw4w9WgXcQ  ").unwrap(),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            validate_ytdlp_url("HTTP://example.com/live.m3u8").unwrap(),
+            "HTTP://example.com/live.m3u8"
+        );
+
+        for bad in [
+            "",
+            "   ",
+            "--exec=id",
+            "-J",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ftp://example.com/video.mp4",
+            "ytsearch:cats",
+            "https://",
+            "http:///path",
+            "https://example.com/video\n--exec=id",
+        ] {
+            assert!(
+                validate_ytdlp_url(bad).is_err(),
+                "expected URL `{bad}` to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn ytdlp_extra_args_blocks_dangerous_flags_and_allows_safe_flags() {
+        let safe = parse_and_validate_ytdlp_extra_args(
+            "--cookies-from-browser firefox --live-from-start --user-agent \"Mozilla/5.0\" -4 -f best",
+        )
+        .expect("safe flags should pass");
+        assert_eq!(
+            safe,
+            vec![
+                "--cookies-from-browser",
+                "firefox",
+                "--live-from-start",
+                "--user-agent",
+                "Mozilla/5.0",
+                "-4",
+                "-f",
+                "best",
+            ]
+        );
+        assert!(parse_and_validate_ytdlp_extra_args("--cookies-from-browser=chrome").is_ok());
+
+        for dangerous in [
+            "--exec id",
+            "--exec=touch /tmp/pwn",
+            "--EXEC=id",
+            "--exec-before-download id",
+            "--exec-before-download=id",
+            "--config-locations /tmp/yt.conf",
+            "--config-location=/tmp/yt.conf",
+            "--batch-file /tmp/urls.txt",
+            "-a /tmp/urls.txt",
+            "-a/tmp/urls.txt",
+            "--plugin-dirs /tmp/plugins",
+            "--paths /tmp",
+            "-P /tmp",
+            "--output /tmp/out.mp4",
+            "-o /tmp/out.mp4",
+            "-o/tmp/out.mp4",
+            "--output-na-placeholder x",
+            "--write-info-json",
+            "--write-annotations",
+            "--write-description",
+            "--write-thumbnail",
+            "--print-to-file title /tmp/t.txt",
+            "--dump-pages",
+            "--write-pages",
+            "--load-info-json /tmp/info.json",
+            "--cookies /tmp/cookies.txt",
+            "--cookies=/tmp/cookies.txt",
+            "-4o /tmp/out",
+            "--",
+        ] {
+            assert!(
+                parse_and_validate_ytdlp_extra_args(dangerous).is_err(),
+                "expected `{dangerous}` to be blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn ytdlp_arg_builders_place_double_dash_before_url() {
+        let opts = sample_ytdlp_opts(
+            "https://www.youtube.com/watch?v=abc",
+            Some("--cookies-from-browser firefox"),
+        );
+
+        let info_args = build_ytdlp_info_args(&opts).unwrap();
+        let len = info_args.len();
+        assert_eq!(
+            &info_args[len - 2..],
+            &["--", "https://www.youtube.com/watch?v=abc"]
+        );
+
+        let direct_args = build_ytdlp_direct_url_args(&opts, "best").unwrap();
+        let len = direct_args.len();
+        assert_eq!(
+            &direct_args[len - 2..],
+            &["--", "https://www.youtube.com/watch?v=abc"]
+        );
+
+        let single_args = build_ytdlp_single_pipe_args(&opts, "best").unwrap();
+        let len = single_args.len();
+        assert_eq!(
+            &single_args[len - 2..],
+            &["--", "https://www.youtube.com/watch?v=abc"]
+        );
     }
 }

@@ -287,8 +287,8 @@ fn check_environment() -> EnvStatus {
         ffmpeg: binary_exists("ffmpeg"),
         cloudflared: binary_exists("cloudflared"),
         ytdlp: binary_exists("yt-dlp"),
-        openvpn: binary_exists("openvpn"),
-        wg_quick: binary_exists("wg-quick"),
+        openvpn: crate::vpn::resolve_system_privileged_binary("openvpn").is_ok(),
+        wg_quick: crate::vpn::resolve_system_privileged_binary("wg-quick").is_ok(),
         ram_disk_path: default_ram_disk_dir().display().to_string(),
     }
 }
