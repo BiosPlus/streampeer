@@ -21,8 +21,7 @@ concurrency:
 jobs:
   npm-audit:
     name: npm Audit (web & desktop)
-    runs-on: ubuntu-slim
-    timeout-minutes: 10
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -42,8 +41,7 @@ jobs:
 
   cargo-audit:
     name: Cargo Audit (desktop/src-tauri)
-    runs-on: ubuntu-slim
-    timeout-minutes: 10
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -64,8 +62,7 @@ jobs:
 
   govulncheck:
     name: Go Vulnerability Check (host)
-    runs-on: ubuntu-slim
-    timeout-minutes: 10
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -88,7 +85,6 @@ jobs:
   trivy-docker:
     name: Trivy Container Scan (host/Dockerfile)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -112,8 +108,7 @@ jobs:
     name: CodeQL Analysis
     # GitHub Code Scanning requires a public repository or GitHub Advanced Security.
     if: github.event.repository.private == false
-    runs-on: ubuntu-slim
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
